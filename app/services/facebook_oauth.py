@@ -236,11 +236,11 @@ async def _inspect_user_or_system_token(
     app_id: str,
     app_secret: str,
     access_token: str,
-) -> Tuple[str, List[str], List[str]]:
+) -> Tuple[str, List[str], List[str], Dict[str, List[str]]]:
     """
     Verifies an OAuth User or Business Integration System User token via /debug_token
     (and /me/permissions fallback) and confirms all required Page permissions were granted.
-    Returns (token_type, granted_scopes, declined_scopes).
+    Returns (token_type, granted_scopes, declined_scopes, granular_target_map).
     """
     base = f"{GRAPH_FACEBOOK_BASE}/{GRAPH_FACEBOOK_VERSION}"
     try:
@@ -274,13 +274,21 @@ async def _inspect_user_or_system_token(
         if s not in granted_scopes:
             granted_scopes.append(s)
 
+    granular_target_map: Dict[str, List[str]] = {}
     raw_granular = dbg_data.get("granular_scopes")
     if isinstance(raw_granular, list):
         for item in raw_granular:
             if isinstance(item, dict):
                 sc = item.get("scope")
-                if isinstance(sc, str) and sc.strip() and sc.strip() not in granted_scopes:
-                    granted_scopes.append(sc.strip())
+                if isinstance(sc, str) and sc.strip():
+                    sc_clean = sc.strip()
+                    if sc_clean not in granted_scopes:
+                        granted_scopes.append(sc_clean)
+                    raw_targets = item.get("target_ids")
+                    if isinstance(raw_targets, list) and len(raw_targets) > 0:
+                        cleaned_targets = [str(t).strip() for t in raw_targets if t is not None and str(t).strip()]
+                        if cleaned_targets:
+                            granular_target_map[sc_clean] = cleaned_targets
 
     declined_scopes: List[str] = []
     try:
@@ -316,12 +324,18 @@ async def _inspect_user_or_system_token(
 
     missing = [p for p in REQUIRED_FACEBOOK_PAGE_PERMISSIONS if p not in granted_scopes]
     if missing:
+        declined_required = [p for p in missing if p in declined_scopes]
+        detail_suffix = (
+            f" (declined: {', '.join(declined_required)})"
+            if declined_required
+            else ""
+        )
         raise FacebookOAuthError(
             "Facebook authorization did not grant all required permissions: "
-            f"{', '.join(missing)}. Please approve all requested Page permissions when connecting."
+            f"{', '.join(missing)}{detail_suffix}. Please approve all requested Page permissions when connecting."
         )
 
-    return token_type, granted_scopes, declined_scopes
+    return token_type, granted_scopes, declined_scopes, granular_target_map
 
 
 async def exchange_facebook_code_for_token(
@@ -374,7 +388,7 @@ async def exchange_facebook_code_for_token(
             raise FacebookOAuthError("Meta token exchange did not return an access token.")
 
         access_token = raw_token.strip()
-        token_type, granted_scopes, declined_scopes = await _inspect_user_or_system_token(
+        token_type, granted_scopes, declined_scopes, granular_target_map = await _inspect_user_or_system_token(
             c, app_id, app_secret, access_token
         )
 
@@ -390,6 +404,7 @@ async def exchange_facebook_code_for_token(
             "token_type": token_type,
             "granted_scopes": granted_scopes,
             "declined_scopes": declined_scopes,
+            "granular_target_map": granular_target_map,
         }
 
     if client is not None:
@@ -452,6 +467,7 @@ def _normalize_page_record(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 async def fetch_authorized_facebook_pages(
     access_token: str,
     token_type: str = "USER",
+    granular_target_map: Optional[Dict[str, List[str]]] = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> List[Dict[str, Any]]:
     """
@@ -494,13 +510,24 @@ async def fetch_authorized_facebook_pages(
         return collected
 
     async def _execute(c: httpx.AsyncClient) -> List[Dict[str, Any]]:
-        raw_pages = await _fetch_paginated(c, "me/accounts")
+        raw_pages: List[Dict[str, Any]] = []
+        accounts_error: Optional[FacebookOAuthError] = None
+        try:
+            raw_pages = await _fetch_paginated(c, "me/accounts")
+        except FacebookOAuthError as exc:
+            if token_type != "SYSTEM_USER":
+                raise
+            accounts_error = exc
 
         if not raw_pages and token_type == "SYSTEM_USER":
             try:
                 raw_pages = await _fetch_paginated(c, "me/assigned_pages")
-            except FacebookOAuthError:
+            except FacebookOAuthError as assigned_exc:
+                if accounts_error is not None:
+                    raise assigned_exc
                 raw_pages = []
+            if not raw_pages and accounts_error is not None:
+                raise accounts_error
 
         pages: List[Dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -523,6 +550,19 @@ async def fetch_authorized_facebook_pages(
 
             normalized = _normalize_page_record(raw)
             if normalized and normalized["page_id"] not in seen_ids:
+                if normalized["eligible"] and granular_target_map:
+                    excluded_perms = [
+                        perm
+                        for perm in REQUIRED_FACEBOOK_PAGE_PERMISSIONS
+                        if granular_target_map.get(perm)
+                        and normalized["page_id"] not in granular_target_map[perm]
+                    ]
+                    if excluded_perms:
+                        normalized["eligible"] = False
+                        normalized["ineligible_reason"] = (
+                            "Page asset is excluded from granular OAuth permission access for: "
+                            f"{', '.join(excluded_perms)}. Select this Page during authorization and retry."
+                        )
                 seen_ids.add(normalized["page_id"])
                 pages.append(normalized)
 

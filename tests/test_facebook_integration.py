@@ -2,8 +2,8 @@
 BrandForge AI — Mocked Tests for Facebook Pages Integration & Publishing.
 
 Covers:
-1. Valid Page Access Token verification (debug_token, /me, /{page_id}, /{page_id}/feed).
-2. Rejection of invalid/expired tokens, USER tokens, wrong Page IDs, missing permissions, and insufficient Page access.
+1. Valid Page Access Token verification (debug_token, /me, /{page_id}, /{page_id}/published_posts).
+2. Rejection of invalid/expired tokens, USER/SYSTEM_USER tokens, wrong Page IDs, missing permissions, granular Page exclusions, insufficient Page tasks, and failed verification.
 3. Encrypted token storage and zero token/secret leakage in logs or API responses.
 4. Facebook Page publishing workflow (Authorization header, permalink lookup, status update).
 5. Failure handling, uncertain network timeout protection (no blind retry), duplicate-publish protection.
@@ -120,7 +120,7 @@ class TestFacebookPageConnectionVerification:
                     200,
                     json={"id": page_id, "name": "Taromeka", "link": "https://www.facebook.com/TaromekaOfficial"},
                 )
-            if request.url.path.endswith(f"/{page_id}/feed"):
+            if request.url.path.endswith(f"/{page_id}/published_posts"):
                 return httpx.Response(200, json={"data": []})
             raise AssertionError(f"Unexpected URL: {request.url}")
 
@@ -302,7 +302,7 @@ class TestFacebookPageConnectionVerification:
                 return httpx.Response(200, json={"id": page_id, "name": "Taromeka"})
             if request.url.path.endswith(f"/{page_id}"):
                 return httpx.Response(200, json={"id": page_id, "name": "Taromeka"})
-            if request.url.path.endswith(f"/{page_id}/feed"):
+            if request.url.path.endswith(f"/{page_id}/published_posts"):
                 return httpx.Response(
                     403,
                     json={"error": {"message": "(#200) Subject does not have permission to perform this action on the Page"}},
@@ -317,6 +317,121 @@ class TestFacebookPageConnectionVerification:
         )
         assert res.status_code == 400
         assert "insufficient page access" in res.json()["detail"].lower()
+        assert setup_facebook_test_env.query(SocialAccount).filter(SocialAccount.platform == "facebook").count() == 0
+
+    def test_system_user_token_rejected_as_wrong_token_type(self, setup_facebook_test_env, monkeypatch):
+        raw_token = "EAASYS_WRONG_TOKEN_TYPE_666"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "app_id": "1506678148008646",
+                        "type": "SYSTEM_USER",
+                        "is_valid": True,
+                        "scopes": ["pages_manage_posts", "pages_read_engagement", "pages_show_list"],
+                    }
+                },
+            )
+
+        _install_mock_async_transport(monkeypatch, handler)
+
+        res = client.post(
+            "/api/v1/integrations/accounts/connect",
+            json=_valid_fb_connect_payload(token=raw_token),
+        )
+        assert res.status_code == 400
+        detail = res.json()["detail"].lower()
+        assert "system_user" in detail
+        assert "not a facebook page access token" in detail
+        assert raw_token not in res.text
+        assert setup_facebook_test_env.query(SocialAccount).filter(SocialAccount.platform == "facebook").count() == 0
+
+    def test_granular_scope_wrong_page_asset_rejected(self, setup_facebook_test_env, monkeypatch):
+        raw_token = "EAAPAGE_GRANULAR_OTHER_ASSET_777"
+        requested_page_id = "1467515493105802"
+        authorized_other_page_id = "9999999999999999"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "app_id": "1506678148008646",
+                        "type": "PAGE",
+                        "profile_id": requested_page_id,
+                        "is_valid": True,
+                        "scopes": ["pages_manage_posts", "pages_read_engagement", "pages_show_list"],
+                        "granular_scopes": [
+                            {"scope": "pages_read_engagement", "target_ids": [authorized_other_page_id]},
+                            {"scope": "pages_manage_posts", "target_ids": [authorized_other_page_id]},
+                            {"scope": "pages_show_list", "target_ids": [requested_page_id]},
+                        ],
+                    }
+                },
+            )
+
+        _install_mock_async_transport(monkeypatch, handler)
+
+        res = client.post(
+            "/api/v1/integrations/accounts/connect",
+            json=_valid_fb_connect_payload(page_id=requested_page_id, token=raw_token),
+        )
+        assert res.status_code == 400
+        detail = res.json()["detail"]
+        assert "granular asset access" in detail.lower()
+        assert "pages_read_engagement" in detail
+        assert "pages_manage_posts" in detail
+        assert raw_token not in res.text
+        assert setup_facebook_test_env.query(SocialAccount).filter(SocialAccount.platform == "facebook").count() == 0
+
+    def test_published_posts_error_10_fails_verification_with_diagnostic(self, setup_facebook_test_env, monkeypatch):
+        raw_token = "EAAPAGE_ERR10_PUBLISHED_POSTS_888"
+        page_id = "1467515493105802"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/debug_token"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "app_id": "1506678148008646",
+                            "type": "PAGE",
+                            "profile_id": page_id,
+                            "is_valid": True,
+                            "scopes": ["pages_manage_posts", "pages_read_engagement", "pages_show_list"],
+                        }
+                    },
+                )
+            if request.url.path.endswith("/me"):
+                return httpx.Response(200, json={"id": page_id, "name": "Taromeka"})
+            if request.url.path.endswith(f"/{page_id}"):
+                return httpx.Response(200, json={"id": page_id, "name": "Taromeka"})
+            if request.url.path.endswith(f"/{page_id}/published_posts"):
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": 10,
+                            "type": "OAuthException",
+                            "message": "(#10) This endpoint requires the 'pages_read_engagement' permission or the 'Page Public Content Access' feature.",
+                        }
+                    },
+                )
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        _install_mock_async_transport(monkeypatch, handler)
+
+        res = client.post(
+            "/api/v1/integrations/accounts/connect",
+            json=_valid_fb_connect_payload(page_id=page_id, token=raw_token),
+        )
+        assert res.status_code == 400
+        detail = res.json()["detail"]
+        assert "pages_read_engagement" in detail
+        assert f"/{page_id}/published_posts" in detail
+        assert raw_token not in res.text
         assert setup_facebook_test_env.query(SocialAccount).filter(SocialAccount.platform == "facebook").count() == 0
 
 

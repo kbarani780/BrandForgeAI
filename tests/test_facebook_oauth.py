@@ -443,7 +443,7 @@ class TestFacebookOAuthPageDiscoverySelectionAndPublishing:
                 200,
                 {"id": page1_id, "name": "Taromeka", "link": "https://www.facebook.com/taromeka"},
             ),
-            ("GET", f"https://graph.facebook.com/v21.0/{page1_id}/feed"): lambda u, k: (
+            ("GET", f"https://graph.facebook.com/v21.0/{page1_id}/published_posts"): lambda u, k: (
                 200,
                 {"data": [{"id": f"{page1_id}_1"}]},
             ),
@@ -666,7 +666,7 @@ class TestFacebookOAuthPageDiscoverySelectionAndPublishing:
                 200,
                 {"id": page_id, "name": "Taromeka"},
             ),
-            ("GET", f"https://graph.facebook.com/v21.0/{page_id}/feed"): lambda u, k: (
+            ("GET", f"https://graph.facebook.com/v21.0/{page_id}/published_posts"): lambda u, k: (
                 200,
                 {"data": [{"id": f"{page_id}_99"}]},
             ),
@@ -728,3 +728,238 @@ class TestFacebookOAuthPageDiscoverySelectionAndPublishing:
         assert "AQB_SECRET_123" not in redacted
         assert "SESS_SECRET_456" not in redacted
         assert "EAAPAGE_RAW_TOKEN_ABCDEF123456" not in redacted
+
+    def test_oauth_granular_asset_exclusion_marks_wrong_page_ineligible(self, setup_facebook_oauth_env):
+        client.cookies.clear()
+        auth_resp = client.get("/api/v1/integrations/facebook/authorize")
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_resp.headers["location"]).query)["state"][0]
+
+        sys_token = "EAASYS_GRANULAR_SECRET_XYZ"
+        allowed_page_id = "1111222233334444"
+        excluded_page_id = "1467515493105802"
+        allowed_page_token = "EAAPAGE_ALLOWED_SECRET_111"
+        excluded_page_token = "EAAPAGE_EXCLUDED_SECRET_222"
+
+        routes = {
+            ("POST", "https://graph.facebook.com/v21.0/oauth/access_token"): lambda u, k: (
+                200,
+                {"access_token": sys_token},
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/debug_token"): lambda u, k: (
+                200,
+                {
+                    "data": {
+                        "is_valid": True,
+                        "type": "SYSTEM_USER",
+                        "app_id": "1506678148008646",
+                        "scopes": ["pages_show_list", "pages_read_engagement", "pages_manage_posts"],
+                        "granular_scopes": [
+                            {"scope": "pages_show_list", "target_ids": [allowed_page_id, excluded_page_id]},
+                            {"scope": "pages_read_engagement", "target_ids": [allowed_page_id]},
+                            {"scope": "pages_manage_posts", "target_ids": [allowed_page_id]},
+                        ],
+                    }
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/permissions"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {"permission": "pages_show_list", "status": "granted"},
+                        {"permission": "pages_read_engagement", "status": "granted"},
+                        {"permission": "pages_manage_posts", "status": "granted"},
+                    ]
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/accounts"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": allowed_page_id,
+                            "name": "Allowed Page",
+                            "access_token": allowed_page_token,
+                            "tasks": ["CREATE_CONTENT", "MANAGE"],
+                        },
+                        {
+                            "id": excluded_page_id,
+                            "name": "Excluded Page",
+                            "access_token": excluded_page_token,
+                            "tasks": ["CREATE_CONTENT", "MANAGE"],
+                        },
+                    ]
+                },
+            ),
+        }
+
+        with patch("httpx.AsyncClient", _make_mock_async_client(routes)):
+            cb_resp = client.get(
+                "/api/v1/integrations/facebook/callback",
+                params={"code": "AQB_GRANULAR_TEST", "state": state},
+            )
+        sid = urllib.parse.parse_qs(urllib.parse.urlparse(cb_resp.headers["location"]).query)["session_id"][0]
+        pages = client.get("/api/v1/integrations/facebook/oauth/pages", params={"session_id": sid}).json()["pages"]
+        by_id = {p["page_id"]: p for p in pages}
+        assert by_id[allowed_page_id]["eligible"] is True
+        assert by_id[excluded_page_id]["eligible"] is False
+        assert "granular oauth permission access" in by_id[excluded_page_id]["ineligible_reason"].lower()
+
+        sel_resp = client.post(
+            "/api/v1/integrations/facebook/oauth/select",
+            json={"session_id": sid, "page_id": excluded_page_id},
+        )
+        assert sel_resp.status_code == 400
+        assert "pages_read_engagement" in sel_resp.json()["detail"]
+
+    def test_oauth_select_rejects_system_user_token_when_not_page_token(self, setup_facebook_oauth_env):
+        client.cookies.clear()
+        auth_resp = client.get("/api/v1/integrations/facebook/authorize")
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_resp.headers["location"]).query)["state"][0]
+
+        sys_token = "EAASYS_NOT_PAGE_TOKEN_XYZ"
+        page_id = "1467515493105802"
+        routes = {
+            ("POST", "https://graph.facebook.com/v21.0/oauth/access_token"): lambda u, k: (
+                200,
+                {"access_token": sys_token},
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/debug_token"): lambda u, k: (
+                200,
+                {
+                    "data": {
+                        "is_valid": True,
+                        "type": "SYSTEM_USER",
+                        "app_id": "1506678148008646",
+                        "scopes": ["pages_show_list", "pages_read_engagement", "pages_manage_posts"],
+                    }
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/permissions"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {"permission": "pages_show_list", "status": "granted"},
+                        {"permission": "pages_read_engagement", "status": "granted"},
+                        {"permission": "pages_manage_posts", "status": "granted"},
+                    ]
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/accounts"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": page_id,
+                            "name": "Taromeka",
+                            "access_token": sys_token,
+                            "tasks": ["CREATE_CONTENT", "MANAGE"],
+                        }
+                    ]
+                },
+            ),
+        }
+
+        with patch("httpx.AsyncClient", _make_mock_async_client(routes)):
+            cb_resp = client.get(
+                "/api/v1/integrations/facebook/callback",
+                params={"code": "AQB_WRONG_TOK_TYPE", "state": state},
+            )
+            sid = urllib.parse.parse_qs(urllib.parse.urlparse(cb_resp.headers["location"]).query)["session_id"][0]
+            sel_resp = client.post(
+                "/api/v1/integrations/facebook/oauth/select",
+                json={"session_id": sid, "page_id": page_id},
+            )
+        assert sel_resp.status_code == 400
+        assert "system_user" in sel_resp.json()["detail"].lower()
+        assert sys_token not in sel_resp.text
+
+    def test_oauth_long_avatar_url_persists_cleanly(self, setup_facebook_oauth_env):
+        assert SocialAccount.__table__.c.avatar_url.type.__class__.__name__ == "Text"
+        assert SocialAccount.__table__.c.profile_url.type.__class__.__name__ == "Text"
+
+        client.cookies.clear()
+        auth_resp = client.get("/api/v1/integrations/facebook/authorize")
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_resp.headers["location"]).query)["state"][0]
+
+        sys_token = "EAASYS_LONG_AVATAR_TEST_XYZ"
+        page_token = "EAAPAGE_LONG_AVATAR_TEST_123"
+        page_id = "1467515493105802"
+        long_avatar = "https://scontent.example.fbcdn.net/v/t39.30808-1/avatar.png?" + ("sig=abc123&" * 70)
+        assert len(long_avatar) > 600
+
+        routes = {
+            ("POST", "https://graph.facebook.com/v21.0/oauth/access_token"): lambda u, k: (
+                200,
+                {"access_token": sys_token},
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/debug_token"): lambda u, k: (
+                200,
+                {
+                    "data": {
+                        "is_valid": True,
+                        "type": (
+                            "PAGE"
+                            if (k.get("params") or {}).get("input_token") == page_token
+                            else "SYSTEM_USER"
+                        ),
+                        "app_id": "1506678148008646",
+                        "profile_id": (
+                            page_id
+                            if (k.get("params") or {}).get("input_token") == page_token
+                            else None
+                        ),
+                        "scopes": ["pages_show_list", "pages_read_engagement", "pages_manage_posts"],
+                    }
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/permissions"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {"permission": "pages_show_list", "status": "granted"},
+                        {"permission": "pages_read_engagement", "status": "granted"},
+                        {"permission": "pages_manage_posts", "status": "granted"},
+                    ]
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me/accounts"): lambda u, k: (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": page_id,
+                            "name": "Taromeka",
+                            "access_token": page_token,
+                            "tasks": ["CREATE_CONTENT", "MANAGE"],
+                            "link": "https://www.facebook.com/1467515493105802",
+                            "picture": {"data": {"url": long_avatar}},
+                        }
+                    ]
+                },
+            ),
+            ("GET", "https://graph.facebook.com/v21.0/me"): lambda u, k: (
+                200,
+                {"id": page_id, "name": "Taromeka"},
+            ),
+            ("GET", f"https://graph.facebook.com/v21.0/{page_id}"): lambda u, k: (
+                200,
+                {"id": page_id, "name": "Taromeka", "link": "https://www.facebook.com/1467515493105802"},
+            ),
+            ("GET", f"https://graph.facebook.com/v21.0/{page_id}/published_posts"): lambda u, k: (
+                200,
+                {"data": []},
+            ),
+        }
+
+        with patch("httpx.AsyncClient", _make_mock_async_client(routes)):
+            cb_resp = client.get(
+                "/api/v1/integrations/facebook/callback",
+                params={"code": "AQB_LONG_AVATAR", "state": state},
+            )
+            sid = urllib.parse.parse_qs(urllib.parse.urlparse(cb_resp.headers["location"]).query)["session_id"][0]
+            sel_resp = client.post(
+                "/api/v1/integrations/facebook/oauth/select",
+                json={"session_id": sid, "page_id": page_id},
+            )
+        assert sel_resp.status_code == 201
+        assert sel_resp.json()["avatar_url"] == long_avatar

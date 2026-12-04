@@ -72,10 +72,25 @@ def _extract_graph_error(resp: httpx.Response, fallback: str) -> str:
     return redact_sensitive_text(msg)
 
 
-def _extract_debug_scopes(debug_data: Dict[str, Any], page_id: str) -> List[str]:
+def _extract_graph_error_details(resp: httpx.Response, fallback: str) -> Tuple[Optional[int], str]:
+    msg = _extract_graph_error(resp, fallback)
+    code: Optional[int] = None
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+            raw_code = payload["error"].get("code")
+            if isinstance(raw_code, int):
+                code = raw_code
+    except Exception:
+        pass
+    return code, msg
+
+
+def _inspect_debug_scopes(debug_data: Dict[str, Any], page_id: str) -> Tuple[List[str], List[str]]:
     """
-    Collects granted scopes from /debug_token, enforcing granular target_ids
-    when Meta restricts a permission to specific Page IDs.
+    Collects granted scopes from /debug_token and identifies scopes excluded by
+    granular target_ids when Meta restricts a permission to specific Page IDs.
+    Returns (granted_scopes, excluded_by_target_scopes).
     """
     granted: List[str] = []
     excluded_by_target: set[str] = set()
@@ -109,6 +124,15 @@ def _extract_debug_scopes(debug_data: Dict[str, Any], page_id: str) -> List[str]
             if s_clean not in granted:
                 granted.append(s_clean)
 
+    return granted, sorted(excluded_by_target)
+
+
+def _extract_debug_scopes(debug_data: Dict[str, Any], page_id: str) -> List[str]:
+    """
+    Collects granted scopes from /debug_token, enforcing granular target_ids
+    when Meta restricts a permission to specific Page IDs.
+    """
+    granted, _ = _inspect_debug_scopes(debug_data, page_id)
     return granted
 
 
@@ -116,13 +140,15 @@ async def verify_facebook_page_connection(
     page_id: str,
     page_access_token: str,
     expected_page_name: Optional[str] = None,
+    expected_page_tasks: Optional[List[str]] = None,
     client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
     """
     Verifies a Facebook Page Access Token and Page ID via Meta Graph API v21.0:
     1. Validates token via GET /debug_token (is_valid, type == PAGE, app_id, profile_id, expiry, scopes).
     2. Confirms token identity via GET /me?fields=id,name matches the requested Page ID.
-    3. Confirms Page metadata and publishing tasks via GET /{page_id}?fields=id,name,link,tasks.
+    3. Confirms Page metadata via GET /{page_id}?fields=id,name,link and validates Page tasks if available.
+    4. Confirms Page-owned content read access via GET /{page_id}/published_posts?fields=id&limit=1.
     """
     clean_page_id = (page_id or "").strip()
     clean_token = (page_access_token or "").strip()
@@ -186,7 +212,7 @@ async def verify_facebook_page_connection(
         if raw_type != "PAGE":
             raise FacebookVerificationError(
                 f"Provided token is a '{raw_type or 'UNKNOWN'}' token, not a Facebook Page Access Token. "
-                "In Meta Graph API Explorer, choose Get Token -> Get Page Access Token and select your Page."
+                "A Page Access Token for the target Page is required for Page endpoints and publishing."
             )
         token_type = raw_type
 
@@ -211,12 +237,19 @@ async def verify_facebook_page_connection(
                 )
             expires_at_dt = exp_dt
 
-        granted_scopes = _extract_debug_scopes(dbg_data, clean_page_id)
+        granted_scopes, excluded_scopes = _inspect_debug_scopes(dbg_data, clean_page_id)
         missing = [p for p in REQUIRED_FACEBOOK_PAGE_PERMISSIONS if p not in granted_scopes]
         if missing:
+            excluded_missing = [p for p in missing if p in excluded_scopes]
+            if excluded_missing:
+                raise FacebookVerificationError(
+                    f"Facebook Page Access Token lacks granular asset access for Page {clean_page_id} "
+                    f"on permissions: {', '.join(excluded_missing)}. "
+                    "Select this Page in the Facebook Login for Business asset prompt and re-authorize."
+                )
             raise FacebookVerificationError(
                 "Facebook Page Access Token is missing required permissions: "
-                f"{', '.join(missing)}."
+                f"{', '.join(missing)}. Re-authorize and approve all required Page permissions."
             )
 
         # 2. Confirm token identity (/me must resolve to the exact Page ID for a Page Access Token)
@@ -277,26 +310,38 @@ async def verify_facebook_page_connection(
         page_tasks: List[str] = []
         if isinstance(raw_tasks, list):
             page_tasks = [str(t).strip().upper() for t in raw_tasks if str(t).strip()]
-            if not any(task in page_tasks for task in REQUIRED_PAGE_TASKS):
-                raise FacebookVerificationError(
-                    "Insufficient Page access: your Meta account lacks CREATE_CONTENT or MANAGE task access on this Page."
-                )
+        elif isinstance(expected_page_tasks, list):
+            page_tasks = [str(t).strip().upper() for t in expected_page_tasks if str(t).strip()]
 
-        # 4. Read-only check on /{page_id}/feed to confirm Page engagement/feed access
+        if page_tasks and not any(task in page_tasks for task in REQUIRED_PAGE_TASKS):
+            raise FacebookVerificationError(
+                f"Insufficient Page tasks for Facebook Page {clean_page_id}: "
+                f"found [{', '.join(page_tasks)}], but CREATE_CONTENT or MANAGE task access is required."
+            )
+
+        # 4. Minimal read-only check on /{page_id}/published_posts to confirm Page-authored
+        # content access under pages_read_engagement without requesting visitor feed data
+        # (/{page_id}/feed can trigger Meta #10 without Page Public Content Access / pages_read_user_content).
         try:
-            feed_resp = await c.get(
-                f"{base}/{clean_page_id}/feed",
+            posts_resp = await c.get(
+                f"{base}/{clean_page_id}/published_posts",
                 params={"fields": "id", "limit": "1"},
                 headers=auth_headers,
                 timeout=15.0,
             )
         except Exception as exc:
             raise FacebookVerificationError(
-                f"Failed to verify Facebook Page feed access ({sanitize_exception_message(exc)})."
+                f"Failed to verify Facebook Page published_posts access ({sanitize_exception_message(exc)})."
             )
 
-        if not feed_resp.is_success:
-            err = _extract_graph_error(feed_resp, f"HTTP {feed_resp.status_code}")
+        if not posts_resp.is_success:
+            err_code, err = _extract_graph_error_details(posts_resp, f"HTTP {posts_resp.status_code}")
+            if err_code == 10 or "pages_read_engagement" in err:
+                raise FacebookVerificationError(
+                    f"Insufficient Page access for Facebook Page {clean_page_id}: "
+                    f"Meta Graph API rejected GET /{clean_page_id}/published_posts ({err}). "
+                    "Confirm pages_read_engagement is granted to the Page asset and re-authorize."
+                )
             raise FacebookVerificationError(
                 f"Insufficient Page access for Facebook Page {clean_page_id}: {err}"
             )

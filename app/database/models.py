@@ -312,8 +312,8 @@ class SocialAccount(Base):
     # account_type: professional, creator, personal, member, page
     publishing_supported: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     verified_scopes: Mapped[Optional[List[str]]] = mapped_column(PortableJSON, default=list, nullable=True)
-    profile_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    avatar_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    profile_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    avatar_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(PortableJSON, nullable=True)
 
     connected_at: Mapped[datetime] = mapped_column(

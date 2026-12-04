@@ -663,6 +663,7 @@ async def facebook_callback(
         pages = await fetch_authorized_facebook_pages(
             access_token=token_result["access_token"],
             token_type=token_result["token_type"],
+            granular_target_map=token_result.get("granular_target_map"),
         )
     except FacebookOAuthError as exc:
         safe_msg = redact_sensitive_text(str(exc))
@@ -758,6 +759,7 @@ async def select_facebook_oauth_page(
             page_id=candidate["page_id"],
             page_access_token=candidate["access_token"],
             expected_page_name=candidate.get("page_name"),
+            expected_page_tasks=candidate.get("tasks"),
         )
     except FacebookVerificationError as exc:
         safe_err = redact_sensitive_text(str(exc))
