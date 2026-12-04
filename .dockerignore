@@ -1,0 +1,36 @@
+# Git & tooling
+.git
+.gitignore
+.github
+.vscode
+.idea
+
+# Python virtual environment and caches
+.venv
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases and temp files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+
+# Next.js frontend directory (built independently in frontend/Dockerfile)
+frontend/
+
+# Local artifacts, reports, and tests
+scratch/
+tests/
+brand_strategy_report.json

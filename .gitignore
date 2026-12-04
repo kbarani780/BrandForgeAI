@@ -1,0 +1,73 @@
+# ==============================================================================
+# BrandForge AI — Git Ignore Rules
+# Protects secrets, local databases, dependencies, build outputs, and temp files
+# ==============================================================================
+
+# Environment & credential files (preserve safe templates below)
+.env
+.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!frontend/.env.example
+!frontend/.env.local.example
+
+# Keys, certificates, and sensitive local deployment configs
+*.pem
+*.key
+*.p12
+.vercel/
+frontend/.vercel/
+scratch/
+
+# Databases, SQLite WAL/SHM journals, and generated strategy report exports
+brandforge.db
+brand_strategy_report.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.wal
+*.shm
+
+# Python virtual environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Testing, coverage, and build caches
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.cache/
+
+# Logs and temporary files
+logs/
+*.log
+tmp/
+temp/
+*.tmp
+
+# Node / Next.js dependencies and build outputs
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+dist/
+build/
+*.tsbuildinfo
+
+# IDEs and OS metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
