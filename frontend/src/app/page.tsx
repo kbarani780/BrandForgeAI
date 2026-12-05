@@ -810,6 +810,9 @@ export default function LandingPage() {
             <a href="#contact" className="hover:text-slate-200 transition-colors">
               Contact
             </a>
+            <Link href="/privacy-policy" className="hover:text-slate-200 transition-colors">
+              Privacy Policy
+            </Link>
           </div>
         </div>
       </footer>
