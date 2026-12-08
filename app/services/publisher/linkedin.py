@@ -1,7 +1,9 @@
 """
 BrandForge AI — LinkedIn Publishing Provider.
 
-Implements publishing via LinkedIn UGC Posts API (https://api.linkedin.com/v2/ugcPosts).
+Implements text publishing via LinkedIn's versioned Posts API
+(POST https://api.linkedin.com/rest/posts).
+Note: Currently supports text-only commentary posts; attached media_urls are not uploaded.
 """
 
 import logging
@@ -11,12 +13,24 @@ import httpx
 
 from app.database.models import ScheduledPost, SocialAccount
 from app.services.crypto import decrypt_token
-from app.services.log_security import sanitize_exception_message
+from app.services.linkedin_oauth import get_linkedin_api_version, is_linkedin_manual_mode
+from app.services.log_security import redact_sensitive_text, sanitize_exception_message
 from app.services.publisher.base import BasePlatformPublisher, PublishResult
 
 logger = logging.getLogger(__name__)
 
-LINKEDIN_UGC_URL = "https://api.linkedin.com/v2/ugcPosts"
+LINKEDIN_POSTS_URL = "https://api.linkedin.com/rest/posts"
+
+
+def _extract_linkedin_api_error(resp: httpx.Response) -> str:
+    err_msg = resp.text
+    try:
+        err_json = resp.json()
+        if isinstance(err_json, dict):
+            err_msg = err_json.get("message") or err_json.get("error_description") or err_msg
+    except Exception:
+        pass
+    return redact_sensitive_text(str(err_msg or f"HTTP {resp.status_code}"))
 
 
 class LinkedInPublisher(BasePlatformPublisher):
@@ -26,6 +40,12 @@ class LinkedInPublisher(BasePlatformPublisher):
     SUPPORTED_ORG_TYPES = {"organization", "page"}
 
     def can_publish(self, account: Optional[SocialAccount]) -> Tuple[bool, Optional[str]]:
+        if is_linkedin_manual_mode():
+            return False, (
+                "LinkedIn is in Manual Publishing Mode. Automatic publishing requires an approved "
+                "LinkedIn Developer App. Use Copy Post and Open LinkedIn to publish manually."
+            )
+
         if not account or not account.is_active:
             return False, "LinkedIn account is not connected. Connect account in Integrations."
 
@@ -111,7 +131,7 @@ class LinkedInPublisher(BasePlatformPublisher):
         try:
             raw_token = decrypt_token(account.access_token)
         except Exception as exc:
-            logger.error("Failed to decrypt LinkedIn token: %s", exc)
+            logger.error("Failed to decrypt LinkedIn token: %s", sanitize_exception_message(exc))
             return PublishResult(success=False, error_message="Decryption error: invalid access token.")
 
         author_urn = account.account_id.strip()
@@ -121,45 +141,88 @@ class LinkedInPublisher(BasePlatformPublisher):
             author_urn = f"urn:li:{prefix}:{author_urn}"
 
         full_text = self.format_text(post)
+        if not full_text:
+            return PublishResult(
+                success=False,
+                error_message="Cannot publish an empty LinkedIn post. Provide content before publishing.",
+            )
+
+        if getattr(post, "media_urls", None):
+            logger.info(
+                "LinkedIn post %s includes media_urls, but LinkedInPublisher supports text-only commentary posts; media files will not be uploaded.",
+                post.id,
+            )
+
+        api_version = get_linkedin_api_version()
         payload = {
             "author": author_urn,
-            "lifecycleState": "PUBLISHED",
-            "specificContent": {
-                "com.linkedin.ugc.ShareContent": {
-                    "shareCommentary": {"text": full_text},
-                    "shareMediaCategory": "NONE",
-                }
+            "commentary": full_text,
+            "visibility": "PUBLIC",
+            "distribution": {
+                "feedDistribution": "MAIN_FEED",
+                "targetEntities": [],
+                "thirdPartyDistributionChannels": [],
             },
-            "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+            "lifecycleState": "PUBLISHED",
+            "isReshareDisabledByAuthor": False,
         }
 
         headers = {
             "Authorization": f"Bearer {raw_token}",
-            "X-Restli-Protocol-Version": "2.0.0",
             "Content-Type": "application/json",
+            "Linkedin-Version": api_version,
+            "X-Restli-Protocol-Version": "2.0.0",
         }
 
         async def _execute(c: httpx.AsyncClient) -> PublishResult:
             try:
-                resp = await c.post(LINKEDIN_UGC_URL, json=payload, headers=headers, timeout=25.0)
+                resp = await c.post(LINKEDIN_POSTS_URL, json=payload, headers=headers, timeout=25.0)
                 if not resp.is_success:
-                    err_msg = resp.text
-                    try:
-                        err_json = resp.json()
-                        err_msg = err_json.get("message", err_msg)
-                    except Exception:
-                        pass
+                    err_msg = _extract_linkedin_api_error(resp)
+                    if resp.status_code == 401:
+                        return PublishResult(
+                            success=False,
+                            error_message="LinkedIn API Error (HTTP 401): Access token expired or revoked. Please reconnect LinkedIn in Integrations.",
+                        )
+                    if resp.status_code == 403:
+                        return PublishResult(
+                            success=False,
+                            error_message=(
+                                "LinkedIn API Error (HTTP 403): Missing or unapproved 'w_member_social' publishing permission. "
+                                f"{err_msg}"
+                            ),
+                        )
+                    if resp.status_code == 426:
+                        return PublishResult(
+                            success=False,
+                            error_message=(
+                                f"LinkedIn API Error (HTTP 426): API version '{api_version}' is sunset or unsupported. "
+                                "Update LINKEDIN_API_VERSION to an active YYYYMM version."
+                            ),
+                        )
+                    if resp.status_code == 429:
+                        return PublishResult(
+                            success=False,
+                            error_message="LinkedIn API rate limit exceeded (HTTP 429). Please retry later without sending duplicate requests.",
+                        )
                     return PublishResult(
                         success=False,
                         error_message=f"LinkedIn API Error (HTTP {resp.status_code}): {err_msg}",
                     )
 
-                data = resp.json()
-                post_id = data.get("id") or str(resp.headers.get("x-restli-id", ""))
+                post_id = str(resp.headers.get("x-restli-id") or "").strip()
+                if not post_id:
+                    try:
+                        data = resp.json()
+                        if isinstance(data, dict):
+                            post_id = str(data.get("id") or "").strip()
+                    except Exception:
+                        pass
+
                 if not post_id:
                     return PublishResult(
                         success=False,
-                        error_message="LinkedIn API did not return a confirmed post ID.",
+                        error_message="LinkedIn API did not return a confirmed post ID in the x-restli-id header.",
                     )
 
                 return PublishResult(
@@ -168,6 +231,16 @@ class LinkedInPublisher(BasePlatformPublisher):
                     platform_post_url=f"https://www.linkedin.com/feed/update/{post_id}",
                 )
 
+            except (httpx.TimeoutException, httpx.RequestError) as exc:
+                safe_err = sanitize_exception_message(exc)
+                logger.error("Uncertain LinkedIn API publish result: %s", safe_err)
+                return PublishResult(
+                    success=False,
+                    error_message=(
+                        "LinkedIn publish status is uncertain due to a network timeout or connection error "
+                        f"({safe_err}). Check your LinkedIn profile before retrying to avoid duplicate posts."
+                    ),
+                )
             except Exception as exc:
                 safe_err = sanitize_exception_message(exc)
                 logger.error("Unexpected error communicating with LinkedIn API: %s", safe_err)

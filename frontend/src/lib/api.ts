@@ -13,6 +13,7 @@ import {
   ContentStats,
   DeleteStrategyResponse,
   FacebookOAuthPendingPagesResponse,
+  LinkedInStatusResponse,
   ManualPrepResponse,
   ManualPublishPayload,
   ScheduledPost,
@@ -511,6 +512,12 @@ export async function cancelFacebookOAuthSession(
     `/api/v1/integrations/facebook/oauth/session?${query.toString()}`,
     { method: 'DELETE' }
   );
+}
+
+export async function getLinkedInStatus(): Promise<LinkedInStatusResponse> {
+  return apiFetch<LinkedInStatusResponse>('/api/v1/integrations/linkedin/status', {
+    method: 'GET',
+  });
 }
 
 

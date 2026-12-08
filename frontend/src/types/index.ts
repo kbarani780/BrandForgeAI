@@ -257,3 +257,15 @@ export interface ManualPrepResponse {
   message: string;
 }
 
+export interface LinkedInStatusResponse {
+  configured: boolean;
+  oauth_configured?: boolean;
+  oauth_enabled?: boolean;
+  manual_mode: boolean;
+  manual_publishing_available?: boolean;
+  publishing_mode?: 'manual' | 'api' | string;
+  auth_mode: string;
+  status_label?: string;
+  status_message?: string | null;
+}
+

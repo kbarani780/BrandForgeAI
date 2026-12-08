@@ -23,6 +23,7 @@ from app.database import SessionLocal
 from app.database.models import Automation, ScheduledPost, SocialAccount
 from app.services.automation_runner import execute_automation
 from app.services.content_lifecycle import ContentStatus
+from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.account_selector import resolve_publishing_account
 from app.services.publisher.manager import publishing_manager
 
@@ -101,6 +102,7 @@ async def process_due_scheduled_posts(
     they never starve eligible automatic posts, and prevents duplicates via atomic publishing locks.
     """
     now = datetime.now(timezone.utc)
+    linkedin_manual = is_linkedin_manual_mode()
     eligible_platform_account_exists = exists(
         select(SocialAccount.id).where(
             func.lower(SocialAccount.platform) == func.lower(ScheduledPost.platform),
@@ -110,17 +112,21 @@ async def process_due_scheduled_posts(
             func.lower(SocialAccount.account_type) != "personal",
         )
     )
+    filters = [
+        ScheduledPost.status == ContentStatus.SCHEDULED.value,
+        ScheduledPost.scheduled_time <= now,
+        func.lower(ScheduledPost.publish_mode) != "manual",
+        or_(
+            ScheduledPost.social_account_id.is_not(None),
+            eligible_platform_account_exists,
+        ),
+    ]
+    if linkedin_manual:
+        filters.append(func.lower(ScheduledPost.platform) != "linkedin")
+
     stmt = (
         select(ScheduledPost)
-        .where(
-            ScheduledPost.status == ContentStatus.SCHEDULED.value,
-            ScheduledPost.scheduled_time <= now,
-            func.lower(ScheduledPost.publish_mode) != "manual",
-            or_(
-                ScheduledPost.social_account_id.is_not(None),
-                eligible_platform_account_exists,
-            ),
-        )
+        .where(*filters)
         .order_by(ScheduledPost.scheduled_time.asc())
         .limit(20)
     )
@@ -128,8 +134,10 @@ async def process_due_scheduled_posts(
 
     processed_count = 0
     for post in due_posts:
-        # Defense-in-depth check in case publish_mode was altered concurrently
+        # Defense-in-depth check in case publish_mode was altered concurrently or LinkedIn is manual-only
         if (getattr(post, "publish_mode", "auto") or "auto").strip().lower() == "manual":
+            continue
+        if linkedin_manual and (getattr(post, "platform", "") or "").strip().lower() == "linkedin":
             continue
 
         resolution = resolve_publishing_account(post, db)

@@ -278,7 +278,8 @@ class TestContentCalendarAndApprovals:
 
 
 class TestIntegrationsAndPublishing:
-    def test_publishing_blocked_without_connected_account(self, sample_strategy):
+    def test_publishing_blocked_without_connected_account(self, sample_strategy, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         post_payload = {
             "brand_name": sample_strategy.brand_name,
             "platform": "linkedin",
@@ -297,7 +298,8 @@ class TestIntegrationsAndPublishing:
         assert "not connected" in pub_res.json()["detail"]
         assert "Integrations" in pub_res.json()["detail"]
 
-    def test_connect_account_and_publish_post(self, sample_strategy):
+    def test_connect_account_and_publish_post(self, sample_strategy, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         # 1. Connect LinkedIn account securely
         conn_payload = {
             "platform": "linkedin",

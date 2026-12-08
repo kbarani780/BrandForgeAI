@@ -6,18 +6,24 @@ Supports NVIDIA NIM (OpenAI-compatible) and OpenRouter.
 
 import os
 import logging
+import urllib.parse
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from dotenv import load_dotenv
+from sqlalchemy.orm import Session
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.v1.brand import router as brand_router
 from app.api.v1.automations import router as automations_router
 from app.api.v1.content import router as content_router
 from app.api.v1.integrations import router as integrations_router
+from app.database.database import check_database_readiness, get_db, validate_database_config
+from app.services.crypto import is_production
 from app.services.log_security import install_secret_redaction_logging
 
 # ---------------------------------------------------------------------------
@@ -104,6 +110,81 @@ def validate_cors_config() -> None:
     get_cors_origins()
 
 
+def _is_unstable_or_insecure_prod_url(raw_url: str) -> Optional[str]:
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return "not set (falling back to localhost default)"
+    parsed = urllib.parse.urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https":
+        return f"scheme '{parsed.scheme or 'none'}' is not HTTPS"
+    if host in ("localhost", "127.0.0.1", "0.0.0.0"):
+        return f"host '{host}' points to localhost"
+    if host.endswith(".trycloudflare.com"):
+        return f"host '{host}' is an ephemeral Quick Tunnel"
+    return None
+
+
+def validate_oauth_callback_urls() -> List[str]:
+    """
+    Audits OAuth callback and frontend redirect URLs in production.
+    Logs warnings for localhost/HTTP/ephemeral tunnel URLs, and raises RuntimeError
+    when STRICT_PRODUCTION_OAUTH_URLS=true.
+    """
+    if not is_production():
+        return []
+
+    url_vars = (
+        "FACEBOOK_REDIRECT_URI",
+        "INSTAGRAM_REDIRECT_URI",
+        "FACEBOOK_FRONTEND_REDIRECT_URL",
+        "INSTAGRAM_FRONTEND_REDIRECT_URL",
+    )
+    issues: List[str] = []
+    for var_name in url_vars:
+        reason = _is_unstable_or_insecure_prod_url(os.getenv(var_name, ""))
+        if reason:
+            issues.append(f"{var_name} ({reason})")
+
+    if issues:
+        msg = "Production OAuth URL warning — non-permanent URL(s): " + "; ".join(issues)
+        strict = os.getenv("STRICT_PRODUCTION_OAUTH_URLS", "").strip().lower() in ("1", "true", "yes")
+        if strict:
+            logger.critical(msg)
+            raise RuntimeError(msg)
+        logger.warning(msg)
+
+    return issues
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Applies defensive HTTP security headers on every response."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("X-XSS-Protection", "0")
+
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        is_https = forwarded_proto == "https" or request.url.scheme.lower() == "https"
+        if is_production():
+            # Production serves API JSON/redirects only (docs disabled); lock down framing & resource loading.
+            response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+            if is_https:
+                response.headers.setdefault(
+                    "Strict-Transport-Security",
+                    "max-age=31536000; includeSubDomains",
+                )
+
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+
+        return response
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Ensure SQLite tables exist, validate security configurations, and initialize background scheduler."""
@@ -116,6 +197,8 @@ async def lifespan(app: FastAPI):
     install_secret_redaction_logging()
     validate_token_encryption_config()
     validate_cors_config()
+    validate_database_config()
+    validate_oauth_callback_urls()
 
     ig_status = get_instagram_config_status()
     if ig_status["configured"]:
@@ -223,8 +306,20 @@ def _register_routes(app_instance: FastAPI) -> None:
 
     @app_instance.get("/health", summary="Health check")
     def health():
-        """Return a simple healthy status — used by monitoring tools."""
+        """Return a simple healthy status — lightweight liveness probe."""
         return {"status": "healthy"}
+
+    @app_instance.get("/health/ready", summary="Readiness check")
+    def health_ready(db: Session = Depends(get_db)):
+        """Verify database connectivity before marking the service ready for traffic."""
+        ok, err_detail = check_database_readiness(db)
+        if not ok:
+            logger.error("Readiness check failed: %s", err_detail)
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "database": "unavailable"},
+            )
+        return {"status": "ready", "database": "connected"}
 
     @app_instance.get("/api/v1/status", summary="Application status")
     def api_status():
@@ -320,10 +415,12 @@ def _register_routes(app_instance: FastAPI) -> None:
 def create_app(cors_origins: Optional[List[str]] = None) -> FastAPI:
     """
     Initializes and configures the FastAPI application instance:
-    - Resolves and attaches CORS origins middleware (CORS_ORIGINS).
+    - Disables public OpenAPI/Swagger endpoints in production.
+    - Resolves and attaches CORS origins middleware (CORS_ORIGINS) and security headers.
     - Mounts modular routers (brand, automations, content, integrations).
-    - Registers root, health, and status utility endpoints.
+    - Registers root, health, readiness, and status utility endpoints.
     """
+    prod_mode = is_production()
     app_instance = FastAPI(
         title=APP_OFFICIAL_NAME,
         description=(
@@ -332,6 +429,9 @@ def create_app(cors_origins: Optional[List[str]] = None) -> FastAPI:
         ),
         version=APP_VERSION,
         lifespan=lifespan,
+        docs_url=None if prod_mode else "/docs",
+        redoc_url=None if prod_mode else "/redoc",
+        openapi_url=None if prod_mode else "/openapi.json",
     )
 
     resolved_origins = cors_origins if cors_origins is not None else get_cors_origins()
@@ -344,6 +444,7 @@ def create_app(cors_origins: Optional[List[str]] = None) -> FastAPI:
         allow_headers=["Content-Type", "Authorization", "Accept"],
         expose_headers=["Content-Disposition"],
     )
+    app_instance.add_middleware(SecurityHeadersMiddleware)
 
     # Mount API routers
     app_instance.include_router(brand_router, prefix="/api/v1/brand", tags=["Brand Strategy"])

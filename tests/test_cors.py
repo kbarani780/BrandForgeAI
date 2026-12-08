@@ -185,6 +185,7 @@ class TestCORSHeadersExecution:
         prod_key = Fernet.generate_key().decode("utf-8")
         monkeypatch.setenv("ENVIRONMENT", "production")
         monkeypatch.setenv("TOKEN_ENCRYPTION_SECRET", prod_key)
+        monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://brandforge:testpass@db.internal:5432/brandforge")
         monkeypatch.setenv("CORS_ORIGINS", "https://production.brandforge.ai")
         monkeypatch.setenv("ENABLE_BACKGROUND_SCHEDULER", "false")
 

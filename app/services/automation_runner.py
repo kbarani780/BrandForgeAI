@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database.models import Automation, AutomationExecution, ScheduledPost
 from app.services.content_generator import generate_fallback_posts
+from app.services.linkedin_oauth import is_linkedin_manual_mode
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +71,11 @@ def execute_automation(
 
         if platform in ("linkedin", "instagram", "facebook", "multi-platform"):
             generated_items = generate_fallback_posts(automation, count=1)
+            linkedin_manual = is_linkedin_manual_mode()
             for item in generated_items:
                 post_platform = platform if platform != "multi-platform" else "linkedin"
                 is_pending = bool(automation.approval_required)
+                publish_mode = "manual" if (post_platform == "linkedin" and linkedin_manual) else "auto"
 
                 post = ScheduledPost(
                     automation_id=automation.id,
@@ -86,16 +89,24 @@ def execute_automation(
                     call_to_action=item.get("call_to_action"),
                     media_urls=item.get("media_urls", []),
                     scheduled_time=item.get("scheduled_time", now + timedelta(days=2)),
+                    publish_mode=publish_mode,
                     status="pending_approval" if is_pending else "scheduled",
                     approval_status="pending" if is_pending else "approved",
                 )
                 db.add(post)
                 items_count += 1
 
-            execution.logs.append(
-                f"Generated {items_count} post(s) for platform '{platform}'. "
-                f"Approval required: {automation.approval_required}."
-            )
+            if platform in ("linkedin", "multi-platform") and linkedin_manual:
+                execution.logs.append(
+                    f"Generated {items_count} post(s) for platform '{platform}' in LinkedIn Manual Publishing Mode "
+                    f"(final publish via Copy Post & Open LinkedIn; auto-publish skipped). "
+                    f"Approval required: {automation.approval_required}."
+                )
+            else:
+                execution.logs.append(
+                    f"Generated {items_count} post(s) for platform '{platform}'. "
+                    f"Approval required: {automation.approval_required}."
+                )
 
         elif platform == "approval":
             # Count pending approval posts and audit them

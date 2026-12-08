@@ -9,6 +9,7 @@
 frontend/.env
 frontend/.env.*
 !.env.example
+!.env.render.example
 !frontend/.env.example
 !frontend/.env.local.example
 
@@ -16,11 +17,19 @@ frontend/.env.*
 *.pem
 *.key
 *.p12
+*.pfx
+*.crt
+*.jks
+.cloudflared/
+*cloudflared*
+*tunnel*.json
+credentials*.json
+client_secret*.json
 .vercel/
 frontend/.vercel/
 scratch/
 
-# Databases, SQLite WAL/SHM journals, and generated strategy report exports
+# Databases, backups, SQLite WAL/SHM journals, and generated strategy report exports
 brandforge.db
 brand_strategy_report.json
 *.db
@@ -32,6 +41,10 @@ brand_strategy_report.json
 *.sqlite-shm
 *.wal
 *.shm
+*.sql
+*.dump
+*.bak
+*.backup
 
 # Python virtual environments and caches
 .venv/

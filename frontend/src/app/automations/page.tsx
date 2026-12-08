@@ -31,6 +31,7 @@ import {
   deleteAutomation,
   getAutomationExecutions,
   getAutomationStats,
+  getLinkedInStatus,
   listAutomations,
   runAutomationNow,
   toggleAutomation,
@@ -43,6 +44,13 @@ function AutomationsContent() {
   const filterStrategyId = searchParams.get("strategy_id") || undefined;
 
   const [stats, setStats] = useState<AutomationStats | null>(null);
+  const [linkedinManualMode, setLinkedinManualMode] = useState(true);
+
+  useEffect(() => {
+    getLinkedInStatus()
+      .then((res) => setLinkedinManualMode(res.manual_mode ?? true))
+      .catch(() => setLinkedinManualMode(true));
+  }, []);
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -480,6 +488,18 @@ function AutomationsContent() {
                         {auto.approval_required ? "Yes (Review Queue)" : "No (Auto-Schedule)"}
                       </span>
                     </div>
+
+                    {(auto.platform === "linkedin" || auto.platform === "multi-platform") && linkedinManualMode && (
+                      <div className="flex items-center justify-between text-slate-300 pt-1 border-t border-slate-800/70">
+                        <span className="text-slate-500 flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 text-sky-400" />
+                          Publishing
+                        </span>
+                        <span className="font-semibold text-sky-300 text-[11px]">
+                          LinkedIn – Manual Publishing
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Actions Footer */}

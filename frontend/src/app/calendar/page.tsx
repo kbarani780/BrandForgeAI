@@ -39,6 +39,7 @@ import {
   confirmManualPublish,
   createScheduledPost,
   deleteScheduledPost,
+  getLinkedInStatus,
   listScheduledPosts,
   prepareManualPublish,
   publishScheduledPost,
@@ -143,6 +144,18 @@ export default function CalendarPage() {
   const [manualPublishedBy, setManualPublishedBy] = useState("Self");
   const [manualPublishing, setManualPublishing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [linkedinManualMode, setLinkedinManualMode] = useState(true);
+
+  const isLinkedInManualPost = (post: { platform?: string; publish_mode?: string }) => {
+    const plat = (post.platform || "").toLowerCase();
+    return plat === "linkedin" && (linkedinManualMode || post.publish_mode === "manual");
+  };
+
+  useEffect(() => {
+    getLinkedInStatus()
+      .then((res) => setLinkedinManualMode(res.manual_mode ?? true))
+      .catch(() => setLinkedinManualMode(true));
+  }, []);
 
   const formatPostCopyText = (post: ScheduledPost) => {
     const parts: string[] = [];
@@ -154,6 +167,46 @@ export default function CalendarPage() {
       parts.push(tags.join(" "));
     }
     return parts.join("\n\n");
+  };
+
+  const handleCopyPostText = async (post: ScheduledPost) => {
+    const fullText = formatPostCopyText(post);
+    try {
+      await prepareManualPublish(post.id);
+    } catch {
+      // Fall back to client-formatted post text cleanly; never blocks copy.
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(fullText);
+    }
+    setCopiedId(post.id);
+    setTimeout(() => setCopiedId(null), 3000);
+    setNotification(
+      "Post copied to clipboard! Status unchanged — paste into LinkedIn and confirm once published."
+    );
+    setTimeout(() => setNotification(null), 4000);
+  };
+
+  const handleOpenPlatformFeed = (post: ScheduledPost) => {
+    const platformUrls: Record<string, string> = {
+      linkedin: "https://www.linkedin.com/feed/",
+      instagram: "https://www.instagram.com/",
+      facebook: "https://www.facebook.com/",
+    };
+    const targetUrl = platformUrls[post.platform.toLowerCase()] || "https://www.linkedin.com/feed/";
+    if (typeof window !== "undefined") {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    }
+    setNotification(
+      `Opened ${post.platform} in a new tab. Click "I Have Published This Post" once it is live.`
+    );
+    setTimeout(() => setNotification(null), 4000);
+  };
+
+  const handleOpenManualConfirm = (post: ScheduledPost) => {
+    setManualConfirmPost(post);
+    setManualPostUrl("");
+    setManualPublishedBy("Self");
   };
 
   const handleManualPrepAndOpen = (post: ScheduledPost) => {
@@ -348,6 +401,7 @@ export default function CalendarPage() {
       hashtags: ["#PersonalBranding", "#Growth"],
       call_to_action: "Share your perspective below.",
       scheduled_time: toISTInputDatetime(nextDate),
+      publish_mode: linkedinManualMode ? "manual" : "auto",
       status: "scheduled",
       approval_status: "approved",
     });
@@ -982,7 +1036,15 @@ export default function CalendarPage() {
                       </div>
 
                       <div className="flex items-center gap-2.5">
-                        {post.publish_mode === "manual" ? (
+                        {post.status === "published" && post.publication_method === "manual" ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-500/30">
+                            Published Manually
+                          </span>
+                        ) : isLinkedInManualPost(post) ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-950/60 text-sky-300 border border-sky-500/30">
+                            LinkedIn – Manual Publishing
+                          </span>
+                        ) : post.publish_mode === "manual" ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
                             Manual Reminder
                           </span>
@@ -1043,7 +1105,7 @@ export default function CalendarPage() {
                           <strong className="block">Publishing Execution Error:</strong>
                           <span>{post.error_message}</span>
                         </div>
-                        {isFailed && (
+                        {isFailed && !isLinkedInManualPost(post) && (
                           <button
                             onClick={() => handleRetry(post)}
                             disabled={isLoading}
@@ -1084,29 +1146,64 @@ export default function CalendarPage() {
                           </>
                         )}
 
-                        {isScheduled && (
+                        {(isScheduled || (isFailed && isLinkedInManualPost(post))) && (
                           <>
-                            <button
-                              onClick={() => handlePublish(post)}
-                              disabled={isLoading}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
-                              title="Dispatches to platform API if eligible account is connected"
-                            >
-                              {isLoading ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Send className="w-3.5 h-3.5" />
-                              )}
-                              Auto-Publish Now
-                            </button>
-                            <button
-                              onClick={() => handleManualPrepAndOpen(post)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold"
-                              title="Copy content and open platform"
-                            >
-                              <Copy className="w-3.5 h-3.5 text-brand-400" />
-                              Copy & Post Manually
-                            </button>
+                            {isLinkedInManualPost(post) ? (
+                              <>
+                                <button
+                                  onClick={() => handleCopyPostText(post)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border border-sky-500/30 text-xs font-semibold"
+                                  title="Copy caption & hashtags for manual LinkedIn posting"
+                                >
+                                  {copiedId === post.id ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5 text-sky-400" />
+                                  )}
+                                  {copiedId === post.id ? "Copied" : "Copy Post"}
+                                </button>
+                                <button
+                                  onClick={() => handleOpenPlatformFeed(post)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold"
+                                  title="Open official LinkedIn feed in a new tab"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+                                  Open LinkedIn
+                                </button>
+                                <button
+                                  onClick={() => handleOpenManualConfirm(post)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold"
+                                  title="Confirm only after publishing the post manually on LinkedIn"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  I Have Published This Post
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  onClick={() => handlePublish(post)}
+                                  disabled={isLoading}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
+                                  title="Dispatches to platform API if eligible account is connected"
+                                >
+                                  {isLoading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Send className="w-3.5 h-3.5" />
+                                  )}
+                                  Auto-Publish Now
+                                </button>
+                                <button
+                                  onClick={() => handleManualPrepAndOpen(post)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold"
+                                  title="Copy content and open platform"
+                                >
+                                  <Copy className="w-3.5 h-3.5 text-brand-400" />
+                                  Copy & Post Manually
+                                </button>
+                              </>
+                            )}
                             <button
                               onClick={() => openRescheduleModal(post)}
                               className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-300 border border-slate-800"
@@ -1277,7 +1374,7 @@ export default function CalendarPage() {
                   <div className="flex items-center justify-between text-slate-400">
                     <span className="font-semibold text-slate-300">Publication Method:</span>
                     <span className="font-mono uppercase text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-200">
-                      {selectedPost.publication_method === "manual" ? "Manual Post (Self-Published)" : "Automated API Dispatch"}
+                      {selectedPost.publication_method === "manual" ? "Published Manually" : "Automated API Dispatch"}
                     </span>
                   </div>
                   {selectedPost.manual_published_by && (
@@ -1319,23 +1416,57 @@ export default function CalendarPage() {
 
                 {(selectedPost.status === "scheduled" || selectedPost.status === "approved") && (
                   <>
-                    <button
-                      onClick={() => handlePublish(selectedPost)}
-                      disabled={actionLoadingId === selectedPost.id}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
-                      title="Dispatches to platform API if eligible account is connected"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      Auto-Publish Now
-                    </button>
-                    <button
-                      onClick={() => handleManualPrepAndOpen(selectedPost)}
-                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
-                      title="Copies caption & hashtags and opens platform for manual posting"
-                    >
-                      <Copy className="w-3.5 h-3.5 text-brand-400" />
-                      Copy & Post Manually
-                    </button>
+                    {isLinkedInManualPost(selectedPost) ? (
+                      <>
+                        <button
+                          onClick={() => handleCopyPostText(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-xs font-semibold text-sky-200 inline-flex items-center gap-1.5 shadow-sm"
+                          title="Copies caption & hashtags for manual LinkedIn posting"
+                        >
+                          {copiedId === selectedPost.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-sky-400" />
+                          )}
+                          {copiedId === selectedPost.id ? "Copied" : "Copy Post"}
+                        </button>
+                        <button
+                          onClick={() => handleOpenPlatformFeed(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
+                          title="Open LinkedIn feed to paste and publish manually"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+                          Open LinkedIn
+                        </button>
+                        <button
+                          onClick={() => handleOpenManualConfirm(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow-md"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          I Have Published This Post
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => handlePublish(selectedPost)}
+                          disabled={actionLoadingId === selectedPost.id}
+                          className="px-4 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
+                          title="Dispatches to platform API if eligible account is connected"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Auto-Publish Now
+                        </button>
+                        <button
+                          onClick={() => handleManualPrepAndOpen(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
+                          title="Copies caption & hashtags and opens platform for manual posting"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-brand-400" />
+                          Copy & Post Manually
+                        </button>
+                      </>
+                    )}
                     <button
                       onClick={() => openRescheduleModal(selectedPost)}
                       className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200"
@@ -1347,21 +1478,49 @@ export default function CalendarPage() {
 
                 {selectedPost.status === "failed" && (
                   <>
-                    <button
-                      onClick={() => handleRetry(selectedPost)}
-                      disabled={actionLoadingId === selectedPost.id}
-                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Retry Auto-Publishing
-                    </button>
-                    <button
-                      onClick={() => handleManualPrepAndOpen(selectedPost)}
-                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
-                    >
-                      <Copy className="w-3.5 h-3.5 text-brand-400" />
-                      Publish Manually
-                    </button>
+                    {isLinkedInManualPost(selectedPost) ? (
+                      <>
+                        <button
+                          onClick={() => handleCopyPostText(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-xs font-semibold text-sky-200 inline-flex items-center gap-1.5"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-sky-400" />
+                          Copy Post
+                        </button>
+                        <button
+                          onClick={() => handleOpenPlatformFeed(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+                          Open LinkedIn
+                        </button>
+                        <button
+                          onClick={() => handleOpenManualConfirm(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          I Have Published This Post
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => handleRetry(selectedPost)}
+                          disabled={actionLoadingId === selectedPost.id}
+                          className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Retry Auto-Publishing
+                        </button>
+                        <button
+                          onClick={() => handleManualPrepAndOpen(selectedPost)}
+                          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-brand-400" />
+                          Publish Manually
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
 
@@ -1523,10 +1682,12 @@ export default function CalendarPage() {
 
             <div className="p-3.5 rounded-2xl bg-brand-950/30 border border-brand-500/20 text-xs text-slate-300 space-y-1.5">
               <p className="font-medium text-white">
-                Caption & hashtags were copied to your clipboard, and {manualConfirmPost.platform} was opened in a new tab.
+                {isLinkedInManualPost(manualConfirmPost)
+                  ? "Publish your LinkedIn post manually first via Copy Post & Open LinkedIn."
+                  : `Caption & hashtags were copied to your clipboard, and ${manualConfirmPost.platform} was opened in a new tab.`}
               </p>
               <p className="text-[11px] text-slate-400">
-                Paste and publish your post on {manualConfirmPost.platform}. Once completed, click below to record publication.
+                Paste and publish your post on {manualConfirmPost.platform}. Only once published live, click below to mark it as Published Manually.
               </p>
             </div>
 
@@ -1577,7 +1738,7 @@ export default function CalendarPage() {
                   ) : (
                     <>
                       <Check className="w-3.5 h-3.5" />
-                      <span>I&apos;ve Published This</span>
+                      <span>I Have Published This Post</span>
                     </>
                   )}
                 </button>
@@ -1642,20 +1803,28 @@ export default function CalendarPage() {
                 <label className="text-xs font-medium text-slate-300 block mb-1">
                   Publishing Mode
                 </label>
-                <select
-                  value={editingPost.publish_mode || "auto"}
-                  onChange={(e) =>
-                    setEditingPost({ ...editingPost, publish_mode: e.target.value as "auto" | "manual" })
-                  }
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
-                >
-                  <option value="auto">Automated Dispatch (Requires eligible connected account)</option>
-                  <option value="manual">Manual Reminder (Copy & Post yourself)</option>
-                </select>
+                {(editingPost.platform || "").toLowerCase() === "linkedin" && linkedinManualMode ? (
+                  <div className="w-full bg-slate-900 border border-sky-500/30 rounded-xl px-3 py-2 text-xs text-sky-200">
+                    LinkedIn – Manual Publishing (Copy Post &amp; Open LinkedIn)
+                  </div>
+                ) : (
+                  <select
+                    value={editingPost.publish_mode || "auto"}
+                    onChange={(e) =>
+                      setEditingPost({ ...editingPost, publish_mode: e.target.value as "auto" | "manual" })
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                  >
+                    <option value="auto">Automated Dispatch (Requires eligible connected account)</option>
+                    <option value="manual">Manual Reminder (Copy & Post yourself)</option>
+                  </select>
+                )}
                 <span className="text-[10px] text-slate-500 mt-1 block">
-                  {editingPost.publish_mode === "manual"
-                    ? "Acts as a calendar reminder. The background scheduler will never attempt to dispatch this to external APIs."
-                    : "If an eligible social account is connected, the background scheduler will automatically publish at this time."}
+                  {(editingPost.platform || "").toLowerCase() === "linkedin" && linkedinManualMode
+                    ? "LinkedIn Manual Publishing Mode is active. Automatic LinkedIn publishing requires an approved LinkedIn Developer App."
+                    : editingPost.publish_mode === "manual"
+                      ? "Acts as a calendar reminder. The background scheduler will never attempt to dispatch this to external APIs."
+                      : "If an eligible social account is connected, the background scheduler will automatically publish at this time."}
                 </span>
               </div>
 

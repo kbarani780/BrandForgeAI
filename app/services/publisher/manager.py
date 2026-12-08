@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database.models import ScheduledPost
 from app.services.content_lifecycle import ContentStatus, transition_post
+from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.account_selector import resolve_publishing_account
 from app.services.publisher.base import BasePlatformPublisher, PublishResult
 from app.services.publisher.facebook import FacebookPublisher
@@ -97,6 +98,14 @@ class PublishingManager:
             return PublishResult(success=False, error_message=err_msg)
 
         platform_key = (post.platform or "").lower().strip()
+        if platform_key == "linkedin" and is_linkedin_manual_mode():
+            err_msg = (
+                "LinkedIn is in Manual Publishing Mode. Automatic LinkedIn publishing requires an approved "
+                "LinkedIn Developer App. Use Copy Post and Open LinkedIn to publish manually."
+            )
+            logger.info("Automated publish skipped for LinkedIn post %s (manual mode active).", post.id)
+            return PublishResult(success=False, error_message=err_msg)
+
         publisher = self.get_publisher(platform_key)
         if not publisher:
             err_msg = f"Unsupported platform '{post.platform}'. No publishing adapter registered."

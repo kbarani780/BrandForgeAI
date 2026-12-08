@@ -4,6 +4,14 @@
 
 **BrandForge AI – Automation Suite** is an AI-powered platform that turns a structured brand brief into a complete brand strategy, six customizable content workflows, an approval-gated content calendar, and multi-platform publishing pipelines. It is designed for students, job seekers, working professionals, freelancers, creators, and business owners—requiring zero connected social accounts to create strategies, manage schedules, and publish manually.
 
+## Core Features
+
+* **Four-Agent Brand Strategy Pipeline:** Generates market research, brand persona, positioning/messaging, and an independent critic score (0–10) from a structured brand brief.
+* **Strategy Management & Exports:** Browse strategy history with search/filters, inspect detailed reports, and export strategies as **JSON**, **Markdown**, or **PDF** (ReportLab).
+* **Automation Center:** Builds six tailored content workflows per strategy (LinkedIn, Instagram, Facebook, Daily Drafting, Editorial Approval, Weekly Planning) with manual **Run Now** execution and run logs.
+* **Approval-Gated Content Lifecycle & Calendar:** Enforces a strict finite state machine (`draft` -> `pending_approval` -> `approved` -> `scheduled` -> `published`, plus `rejected` with required feedback) across Month, Week, and List calendar views.
+* **Manual & Connected Social Publishing:** Supports **1-click Manual Copy & Post** across all platforms with zero connected accounts, plus OAuth integrations for **Instagram Professional (Business/Creator)** accounts and **Facebook Pages**.
+
 ---
 
 ## Brand Identity
@@ -49,7 +57,7 @@ Each agent output is parsed and strictly validated into Pydantic v2 schemas befo
 
 ## Environment Variable Setup
 
-Copy `.env.example` to `.env` in the project root (`C:\Users\Madhavan\Documents\BrandForgeAI\.env`) and populate the placeholders locally. **Never commit `.env` or share secrets.**
+Copy `.env.example` to `.env` in the project root (`BrandForgeAI/.env`) and populate the placeholders locally. **Never commit `.env` or share secrets.** *(Optional cloud Blueprint template `.env.render.example` is also provided for Render evaluation, containing placeholders only.)*
 
 ```powershell
 Copy-Item .env.example .env
@@ -82,9 +90,32 @@ Key environment variables (set values only in `.env`, never in code):
 
 ---
 
+## Installation Steps
+
+1. **Clone the private repository and enter the project directory:**
+   ```powershell
+   git clone https://github.com/kbarani780/BrandForgeAI.git
+   cd BrandForgeAI
+   ```
+2. **Create your local environment file:**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   Populate `POSTGRES_PASSWORD`, `TOKEN_ENCRYPTION_SECRET`, `CORS_ORIGINS`, and `NVIDIA_API_KEY` in `.env` (see **Environment Variable Setup** below).
+3. *(Optional, for running local tests/lint outside Docker)* **Set up Python & Node dependencies:**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   cd frontend
+   npm install
+   cd ..
+   ```
+
+---
+
 ## Docker Startup & Shutdown Commands
 
-Run all commands from `C:\Users\Madhavan\Documents\BrandForgeAI`:
+Run all commands from the project root directory (`BrandForgeAI`):
 
 * **Build and start all containers (PostgreSQL, FastAPI backend, Next.js frontend):**
   ```powershell
@@ -112,8 +143,8 @@ Run all commands from `C:\Users\Madhavan\Documents\BrandForgeAI`:
 
 ## Local Service URLs
 
-* **Frontend Web UI (Dashboard):** [http://localhost:3000](http://localhost:3000)
-* **Backend Swagger / OpenAPI Docs:** [http://localhost:8000/docs](http://localhost:8000/docs)
+* **Frontend Web UI (Dashboard):** [http://localhost:3000/dashboard](http://localhost:3000/dashboard) (Landing page: [http://localhost:3000](http://localhost:3000))
+* **Backend Swagger / OpenAPI Docs:** [http://localhost:8000/docs](http://localhost:8000/docs) *(enabled when `ENVIRONMENT=development`; disabled when `ENVIRONMENT=production`)*
 * **Backend Health Check:** [http://localhost:8000/health](http://localhost:8000/health)
 * **Backend Safe Config Status:** [http://localhost:8000/api/v1/status](http://localhost:8000/api/v1/status)
 * **PostgreSQL Loopback Port:** `127.0.0.1:5432` (isolated from public network interfaces)
@@ -122,15 +153,32 @@ Run all commands from `C:\Users\Madhavan\Documents\BrandForgeAI`:
 
 ## Social Publishing Requirements & Known Limitations
 
-* **Zero Accounts Required for Core Platform:** Strategy creation, editing, exports, automation planning, calendar scheduling, and **1-click Manual Copy & Post** work with zero connected social accounts.
+* **Zero Accounts Required & Manual Publishing Workflow:** Strategy creation, editing, exports, automation planning, calendar scheduling, and **Manual Copy & Post** work with zero connected social accounts. For manual publishing (including LinkedIn Manual Mode and personal Instagram/Facebook profiles), open a post in the Content Calendar, click **Copy Post**, paste it into the target social app manually, and confirm **I Have Published This Post** (`publication_method="manual"`).
 * **Instagram Automated Publishing:** Supports **Instagram Professional (Business or Creator)** accounts via Meta Graph API v21.0 (`POST /{ig-user-id}/media` -> `status_code` polling -> `POST /{ig-user-id}/media_publish` -> `permalink` lookup). Requires a publicly accessible HTTPS JPEG image URL and `instagram_content_publish` permission. Personal Instagram accounts use manual Copy & Post. External public user onboarding requires Meta App Review / Live Mode.
-* **Facebook & LinkedIn:** Publisher adapters (`FacebookPublisher` for Pages, `LinkedInPublisher` for `w_member_social` / `w_organization_social`) are implemented and verified with mocked tests; automated OAuth endpoints and live third-party posting are not yet enabled.
+* **Facebook & LinkedIn:** Facebook Pages OAuth + Page verification is enabled (`FacebookPublisher`, Pages only; personal profiles use manual Copy & Post), with live external publishing held until explicit approval. LinkedIn defaults to **LinkedIn Manual Publishing Mode** (`LINKEDIN_PUBLISHING_MODE=manual`) via **Copy Post**, **Open LinkedIn** (`https://www.linkedin.com/feed/`), and **I Have Published This Post** confirmation (OAuth 2.0 + Posts API code is implemented and preserved behind `LINKEDIN_PUBLISHING_MODE=api`, pending an approved LinkedIn Developer App).
 * **Deployment Boundary:** BrandForge AI is **Demo Ready** and **Private Deployment Ready** (single-workspace). It is **not Public Production Ready** because user authentication (JWT/OAuth2), RBAC, and multi-tenant data isolation are not yet implemented.
 
 See full details in:
-* [documentation/final_demo_script.md](file:///C:/Users/Madhavan/Documents/BrandForgeAI/documentation/final_demo_script.md)
-* [documentation/project_setup_guide.md](file:///C:/Users/Madhavan/Documents/BrandForgeAI/documentation/project_setup_guide.md)
-* [documentation/known_limitations.md](file:///C:/Users/Madhavan/Documents/BrandForgeAI/documentation/known_limitations.md)
+* [documentation/final_demo_script.md](documentation/final_demo_script.md)
+* [documentation/project_setup_guide.md](documentation/project_setup_guide.md)
+* [documentation/known_limitations.md](documentation/known_limitations.md)
+
+---
+
+## Running Tests & Quality Checks
+
+Run tests locally (using SQLite and mocked HTTP/LLM transports—no live social accounts or external API calls are triggered):
+
+* **Backend Automated Tests (pytest):**
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest tests --tb=short
+  ```
+* **Frontend Lint & Production Build:**
+  ```powershell
+  cd frontend
+  npm run lint
+  npm run build
+  ```
 
 ---
 

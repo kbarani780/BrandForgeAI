@@ -337,6 +337,7 @@ class TestUniversalPersonalBrandingWorkflow:
 
     @pytest.mark.anyio
     async def test_linkedin_member_scopes_verification(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         # 1. Member with w_member_social scope verified
         eligible_member = SocialAccount(
             platform="linkedin",
@@ -376,7 +377,8 @@ class TestUniversalPersonalBrandingWorkflow:
         assert reloaded.publication_method == "automated"
 
     @pytest.mark.anyio
-    async def test_linkedin_member_without_w_member_social_blocked(self, setup_test_db):
+    async def test_linkedin_member_without_w_member_social_blocked(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         # Member missing w_member_social scope
         ineligible_member = SocialAccount(
             platform="linkedin",

@@ -80,7 +80,7 @@ docker compose down
 | Service | URL | Purpose |
 | :--- | :--- | :--- |
 | **Frontend Web UI** | [http://localhost:3000](http://localhost:3000) | Dashboard, Strategy Creator, History, Automations, Calendar, Integrations, Settings |
-| **Backend Swagger Docs** | [http://localhost:8000/docs](http://localhost:8000/docs) | Interactive OpenAPI 3 documentation & API explorer |
+| **Backend Swagger Docs** | [http://localhost:8000/docs](http://localhost:8000/docs) | Interactive OpenAPI 3 UI *(enabled in `development`; disabled in `production`)* |
 | **Health Probe** | [http://localhost:8000/health](http://localhost:8000/health) | Returns `{"status": "healthy"}` |
 | **Safe Config Status** | [http://localhost:8000/api/v1/status](http://localhost:8000/api/v1/status) | Boolean AI provider & Instagram OAuth readiness (no secrets exposed) |
 | **Instagram OAuth Status** | [http://localhost:8000/api/v1/integrations/instagram/status](http://localhost:8000/api/v1/integrations/instagram/status) | Auth mode (`unified_login` / `instagram_login`) & configured field flags |
@@ -115,7 +115,7 @@ docker compose down
   ```powershell
   docker exec brandforge-backend alembic current
   ```
-  Expected head revision: `879bbda026f8 (head)`.
+  Expected head revision: `c4e8a91d2b10 (head)`.
 
 ### C. NVIDIA NIM API Errors
 * **HTTP `503` (`OpenRouter / NVIDIA is not configured`):** Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` in `.env` and recreate the backend (`docker compose up -d backend`). Confirm `GET http://localhost:8000/api/v1/status` reports `"api_key_configured": true`.

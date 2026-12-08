@@ -33,6 +33,7 @@ from app.services.content_lifecycle import (
     transition_post,
     validate_transition,
 )
+from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.manager import publishing_manager
 from app.services.scheduler import to_utc
 
@@ -165,17 +166,23 @@ def create_post(
         raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
 
     utc_scheduled = to_utc(payload.scheduled_time)
+    normalized_platform = payload.platform.lower().strip()
+    effective_publish_mode = (
+        "manual"
+        if (normalized_platform == "linkedin" and is_linkedin_manual_mode())
+        else (payload.publish_mode or "auto").lower().strip()
+    )
 
     post = ScheduledPost(
         brand_name=payload.brand_name,
-        platform=payload.platform.lower().strip(),
+        platform=normalized_platform,
         headline=payload.headline,
         content=payload.content,
         hashtags=payload.hashtags,
         call_to_action=payload.call_to_action,
         media_urls=payload.media_urls,
         scheduled_time=utc_scheduled,
-        publish_mode=(payload.publish_mode or "auto").lower().strip(),
+        publish_mode=effective_publish_mode,
         automation_id=payload.automation_id,
         strategy_id=payload.strategy_id,
         social_account_id=payload.social_account_id,
@@ -253,7 +260,15 @@ def update_post(
         post.scheduled_time = to_utc(raw_dt)
 
     if "publish_mode" in update_data and update_data["publish_mode"] is not None:
-        post.publish_mode = update_data.pop("publish_mode").lower().strip()
+        requested_mode = update_data.pop("publish_mode").lower().strip()
+        target_platform = (update_data.get("platform") or post.platform or "").lower().strip()
+        post.publish_mode = (
+            "manual"
+            if (target_platform == "linkedin" and is_linkedin_manual_mode())
+            else requested_mode
+        )
+    elif (update_data.get("platform") or post.platform or "").lower().strip() == "linkedin" and is_linkedin_manual_mode():
+        post.publish_mode = "manual"
 
     for field, val in update_data.items():
         setattr(post, field, val)

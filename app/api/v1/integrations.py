@@ -44,6 +44,18 @@ from app.services.facebook_page import (
     verify_facebook_page_connection,
 )
 from app.services.log_security import redact_sensitive_text, sanitize_exception_message
+from app.services.linkedin_oauth import (
+    LinkedInOAuthError,
+    REQUIRED_LINKEDIN_MEMBER_PUBLISH_SCOPE,
+    build_linkedin_authorization_url,
+    exchange_linkedin_code_for_token,
+    fetch_linkedin_userinfo,
+    format_missing_linkedin_config_message,
+    get_linkedin_api_version,
+    get_linkedin_config,
+    get_linkedin_config_status,
+    is_linkedin_manual_mode,
+)
 from app.services.instagram_oauth import (
     GRAPH_FACEBOOK_BASE,
     GRAPH_FACEBOOK_VERSION,
@@ -103,6 +115,8 @@ def _can_safely_redirect_to_frontend(request: Request, frontend_url: str) -> boo
         "/api/v1/integrations/instagram/callback",
         "/api/v1/integrations/facebook/authorize",
         "/api/v1/integrations/facebook/callback",
+        "/api/v1/integrations/linkedin/authorize",
+        "/api/v1/integrations/linkedin/callback",
     ):
         return False
 
@@ -849,6 +863,285 @@ def cancel_facebook_oauth_session(
     return {"cleared": True}
 
 
+def _linkedin_manual_mode_response(request: Request, frontend_url: str):
+    """Returns a non-failing manual-publishing notice when LinkedIn OAuth is disabled in manual mode."""
+    msg = (
+        "LinkedIn is in Manual Publishing Mode. Automatic LinkedIn publishing and OAuth "
+        "require an approved LinkedIn Developer App. Use Copy Post and Open LinkedIn instead."
+    )
+    accepts_json = "application/json" in request.headers.get("accept", "").lower()
+    if accepts_json or not _can_safely_redirect_to_frontend(request, frontend_url):
+        response = JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "detail": msg,
+                "configured": False,
+                "oauth_enabled": False,
+                "manual_mode": True,
+                "auth_mode": "manual_publishing",
+            },
+        )
+        response.delete_cookie(
+            key=OAUTH_BINDING_COOKIE_NAME,
+            path=OAUTH_BINDING_COOKIE_PATH,
+        )
+        return response
+    return _redirect_with_cleared_oauth_cookie(
+        f"{frontend_url}?linkedin=manual&message={urllib.parse.quote(msg)}"
+    )
+
+
+@router.get(
+    "/integrations/linkedin/status",
+    summary="LinkedIn OAuth Configuration Status",
+    description="Safely reports LinkedIn Manual Publishing Mode and OAuth configuration status without exposing secrets.",
+)
+def linkedin_config_status():
+    return get_linkedin_config_status()
+
+
+@router.get(
+    "/integrations/linkedin/authorize",
+    summary="Initiate LinkedIn OAuth Flow",
+    description="Generates persistent single-use CSRF state and redirects user browser to LinkedIn OAuth 2.0 authorization when OAuth API mode is enabled.",
+)
+def linkedin_authorize(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    config_status = get_linkedin_config_status()
+    _, _, redirect_uri, frontend_url = get_linkedin_config()
+
+    if is_linkedin_manual_mode():
+        logger.info("LinkedIn authorize skipped: LinkedIn Manual Publishing Mode is active.")
+        return _linkedin_manual_mode_response(request, frontend_url)
+
+    if not config_status["client_id_configured"] or not config_status["client_secret_configured"]:
+        missing_creds = [
+            field
+            for field in config_status["missing_fields"]
+            if field in ("LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET")
+        ]
+        error_msg = format_missing_linkedin_config_message(missing_creds)
+        logger.warning("LinkedIn authorize rejected: %s", error_msg)
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            error_msg,
+            missing_fields=missing_creds,
+            platform="linkedin",
+        )
+
+    if not config_status["redirect_uri_configured"]:
+        error_msg = format_missing_linkedin_config_message(["LINKEDIN_REDIRECT_URI"])
+        logger.warning("LinkedIn authorize rejected: %s", error_msg)
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            error_msg,
+            missing_fields=["LINKEDIN_REDIRECT_URI"],
+            platform="linkedin",
+        )
+
+    tunnel_redirect = _get_callback_origin_redirect(request, redirect_uri)
+    if tunnel_redirect:
+        return RedirectResponse(url=tunnel_redirect, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
+    browser_nonce = generate_browser_nonce()
+    state = create_oauth_state(db, platform="linkedin", browser_nonce=browser_nonce)
+    try:
+        auth_url = build_linkedin_authorization_url(state)
+        response = RedirectResponse(url=auth_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        response.set_cookie(
+            key=OAUTH_BINDING_COOKIE_NAME,
+            value=browser_nonce,
+            max_age=STATE_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=should_use_secure_cookie(request),
+            path=OAUTH_BINDING_COOKIE_PATH,
+        )
+        return response
+    except Exception as exc:
+        logger.error("Failed to construct LinkedIn authorization URL: %s", sanitize_exception_message(exc))
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            redact_sensitive_text(str(exc)),
+            platform="linkedin",
+        )
+
+
+@router.get(
+    "/integrations/linkedin/callback",
+    summary="LinkedIn OAuth Callback",
+    description="Validates CSRF state, exchanges authorization code, verifies OIDC userinfo and scopes, and stores encrypted tokens.",
+)
+async def linkedin_callback(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+    error_description: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    _, _, _, frontend_url = get_linkedin_config()
+
+    if is_linkedin_manual_mode():
+        logger.info("LinkedIn callback ignored: LinkedIn Manual Publishing Mode is active.")
+        return _linkedin_manual_mode_response(request, frontend_url)
+
+    if error:
+        logger.info("LinkedIn OAuth returned error: %s", error)
+        msg = redact_sensitive_text(
+            error_description or "LinkedIn authorization was canceled or denied."
+        )
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            msg,
+            clear_cookie=True,
+            platform="linkedin",
+        )
+
+    browser_nonce = request.cookies.get(OAUTH_BINDING_COOKIE_NAME)
+    if not verify_and_consume_state(
+        db,
+        platform="linkedin",
+        state=state,
+        browser_nonce=browser_nonce,
+    ):
+        logger.warning("LinkedIn OAuth state verification failed.")
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            "Invalid or expired LinkedIn authorization state. Please try connecting again.",
+            clear_cookie=True,
+            platform="linkedin",
+        )
+
+    if not code:
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            "Missing authorization code from LinkedIn.",
+            clear_cookie=True,
+            platform="linkedin",
+        )
+
+    try:
+        token_result = await exchange_linkedin_code_for_token(code)
+        userinfo = await fetch_linkedin_userinfo(token_result["access_token"])
+    except LinkedInOAuthError as exc:
+        safe_msg = redact_sensitive_text(str(exc))
+        logger.warning("LinkedIn OAuth exchange/verification failed: %s", safe_msg)
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            safe_msg,
+            clear_cookie=True,
+            platform="linkedin",
+        )
+    except Exception as exc:
+        logger.error("Unexpected LinkedIn OAuth callback failure: %s", sanitize_exception_message(exc))
+        return _safe_oauth_error_response(
+            request,
+            frontend_url,
+            "Failed to complete LinkedIn authorization. Verify your LinkedIn Developer App configuration and try again.",
+            clear_cookie=True,
+            platform="linkedin",
+        )
+
+    granted_scopes = list(token_result.get("granted_scopes") or [])
+    has_publish_scope = REQUIRED_LINKEDIN_MEMBER_PUBLISH_SCOPE in granted_scopes
+    missing_permissions = [] if has_publish_scope else [REQUIRED_LINKEDIN_MEMBER_PUBLISH_SCOPE]
+    verification_status = "verified" if has_publish_scope else "missing_permissions"
+
+    member_urn = userinfo["member_urn"]
+    display_name = userinfo["name"]
+    avatar_url = userinfo.get("picture")
+    profile_link = "https://www.linkedin.com/feed/"
+    expires_at = token_result.get("token_expires_at")
+    encrypted_token = encrypt_token(token_result["access_token"])
+    encrypted_refresh = (
+        encrypt_token(token_result["refresh_token"])
+        if token_result.get("refresh_token")
+        else None
+    )
+    now = datetime.now(timezone.utc)
+
+    account_meta = {
+        "auth_mode": "oauth2_oidc",
+        "api_version": get_linkedin_api_version(),
+        "oidc_sub": userinfo["sub"],
+        "email": userinfo.get("email"),
+        "email_verified": userinfo.get("email_verified"),
+        "token_type": token_result.get("token_type", "Bearer"),
+        "verification_status": verification_status,
+        "missing_permissions": missing_permissions,
+        "verified_at": now.isoformat(),
+        "text_only_publishing": True,
+    }
+
+    stmt = select(SocialAccount).where(
+        func.lower(SocialAccount.platform) == "linkedin",
+        SocialAccount.account_id == member_urn,
+    )
+    existing = db.execute(stmt).scalars().first()
+    if existing:
+        existing.account_name = display_name
+        existing.access_token = encrypted_token
+        existing.refresh_token = encrypted_refresh
+        existing.token_expires_at = expires_at
+        existing.profile_url = profile_link or existing.profile_url
+        existing.avatar_url = avatar_url or existing.avatar_url
+        existing.account_type = "member"
+        existing.publishing_supported = has_publish_scope
+        existing.verified_scopes = granted_scopes
+        existing.metadata_json = account_meta
+        existing.is_active = True
+        existing.updated_at = now
+        db.add(existing)
+    else:
+        new_account = SocialAccount(
+            platform="linkedin",
+            account_id=member_urn,
+            account_name=display_name,
+            access_token=encrypted_token,
+            refresh_token=encrypted_refresh,
+            token_expires_at=expires_at,
+            profile_url=profile_link,
+            avatar_url=avatar_url,
+            account_type="member",
+            publishing_supported=has_publish_scope,
+            verified_scopes=granted_scopes,
+            metadata_json=account_meta,
+            is_active=True,
+            connected_at=now,
+        )
+        db.add(new_account)
+
+    db.commit()
+    logger.info(
+        "Connected LinkedIn member account %s (publishing_supported=%s).",
+        member_urn,
+        has_publish_scope,
+    )
+
+    if has_publish_scope:
+        success_msg = urllib.parse.quote(
+            f'Connected LinkedIn personal profile "{display_name}" — verified for automated text publishing!'
+        )
+    else:
+        success_msg = urllib.parse.quote(
+            f'Connected LinkedIn profile "{display_name}", but w_member_social was not granted. Enable "Share on LinkedIn" and reconnect for automated publishing.'
+        )
+
+    return _redirect_with_cleared_oauth_cookie(
+        f"{frontend_url}?linkedin=success&message={success_msg}"
+    )
+
+
 @router.post(
     "/integrations/accounts/connect",
     response_model=SocialAccountResponse,
@@ -912,6 +1205,15 @@ async def connect_account(
                 "verified_at": now.isoformat(),
                 "missing_permissions": verified["missing_permissions"],
             }
+    elif platform_key == "linkedin" and is_linkedin_manual_mode():
+        can_pub = False
+        if acc_type not in ("member", "personal"):
+            acc_type = "member"
+        account_meta = {
+            "auth_mode": "manual_publishing",
+            "verification_status": "manual_only",
+            "missing_permissions": [],
+        }
 
     # Check for existing account on platform
     stmt = select(SocialAccount).where(

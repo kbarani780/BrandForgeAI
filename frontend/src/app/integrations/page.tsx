@@ -27,6 +27,7 @@ import {
   connectSocialAccount,
   disconnectSocialAccount,
   getFacebookOAuthPages,
+  getLinkedInStatus,
   listSocialAccounts,
   selectFacebookOAuthPage,
 } from "@/lib/api";
@@ -44,6 +45,8 @@ function IntegrationsContent() {
   const [notification, setNotification] = useState<string | null>(null);
   const [connectingInstagram, setConnectingInstagram] = useState(false);
   const [connectingFacebook, setConnectingFacebook] = useState(false);
+  const [connectingLinkedIn, setConnectingLinkedIn] = useState(false);
+  const [linkedinManualMode, setLinkedinManualMode] = useState(true);
 
   // Facebook OAuth Page Picker modal state
   const [fbSessionId, setFbSessionId] = useState<string | null>(null);
@@ -68,8 +71,14 @@ function IntegrationsContent() {
     setLoading(true);
     setError(null);
     try {
-      const data = await listSocialAccounts();
+      const [data, liStatus] = await Promise.all([
+        listSocialAccounts(),
+        getLinkedInStatus().catch(() => null),
+      ]);
       setAccounts(data);
+      if (liStatus && typeof liStatus.manual_mode === "boolean") {
+        setLinkedinManualMode(liStatus.manual_mode);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load connected accounts.");
     } finally {
@@ -77,10 +86,11 @@ function IntegrationsContent() {
     }
   }, []);
 
-  // Handle OAuth callback query parameters from Instagram and Facebook
+  // Handle OAuth callback query parameters from Instagram, Facebook, and LinkedIn
   useEffect(() => {
     const instagramStatus = searchParams.get("instagram");
     const facebookStatus = searchParams.get("facebook");
+    const linkedinStatus = searchParams.get("linkedin");
     const sessionIdParam = searchParams.get("session_id");
     const message = searchParams.get("message");
 
@@ -97,6 +107,34 @@ function IntegrationsContent() {
         message
           ? decodeURIComponent(message)
           : "Instagram connection was canceled or failed during token exchange."
+      );
+      loadAccounts();
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", "/integrations");
+      }
+    } else if (linkedinStatus === "success") {
+      setNotification(
+        message ? decodeURIComponent(message) : "Successfully linked LinkedIn profile."
+      );
+      loadAccounts();
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", "/integrations");
+      }
+    } else if (linkedinStatus === "manual") {
+      setNotification(
+        message
+          ? decodeURIComponent(message)
+          : "LinkedIn is active in Manual Publishing Mode. Use Copy Post & Open LinkedIn."
+      );
+      loadAccounts();
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", "/integrations");
+      }
+    } else if (linkedinStatus === "error") {
+      setError(
+        message
+          ? decodeURIComponent(message)
+          : "LinkedIn authorization was canceled or failed. Please try again."
       );
       loadAccounts();
       if (typeof window !== "undefined") {
@@ -160,6 +198,40 @@ function IntegrationsContent() {
     window.location.href = `${API_BASE_URL}/api/v1/integrations/facebook/authorize`;
   };
 
+  const handleConnectLinkedIn = () => {
+    setConnectingLinkedIn(true);
+    setError(null);
+    window.location.href = `${API_BASE_URL}/api/v1/integrations/linkedin/authorize`;
+  };
+
+  const getTokenExpiryInfo = (expiresAt?: string | null) => {
+    if (!expiresAt) return null;
+    const expiryMs = new Date(expiresAt).getTime();
+    if (Number.isNaN(expiryMs)) return null;
+    const diffMs = expiryMs - Date.now();
+    const daysRemaining = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+    const dateLabel = new Date(expiryMs).toISOString().slice(0, 10);
+    if (diffMs <= 0) {
+      return {
+        expired: true,
+        expiringSoon: false,
+        label: `Token expired (${dateLabel}) — reconnect required`,
+      };
+    }
+    if (daysRemaining <= 7) {
+      return {
+        expired: false,
+        expiringSoon: true,
+        label: `Token expires in ${daysRemaining} day${daysRemaining === 1 ? "" : "s"} (${dateLabel})`,
+      };
+    }
+    return {
+      expired: false,
+      expiringSoon: false,
+      label: `Token valid until ${dateLabel} (${daysRemaining}d remaining)`,
+    };
+  };
+
   const handleCloseFacebookPicker = async () => {
     const activeSession = fbSessionId;
     setFbSessionId(null);
@@ -217,24 +289,35 @@ function IntegrationsContent() {
 
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accountName.trim() || !accountId.trim() || !accessToken.trim()) return;
+    const isLinkedInManualConnect = connectPlatform === "linkedin" && linkedinManualMode;
+    if (!accountName.trim()) return;
+    if (!isLinkedInManualConnect && (!accountId.trim() || !accessToken.trim())) return;
 
     setConnecting(true);
     setError(null);
     setModalError(null);
     try {
-      const isPersonal = accountType === "personal";
+      const isPersonal = accountType === "personal" || isLinkedInManualConnect;
+      const slug = accountName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "profile";
+      const resolvedAccountId = isLinkedInManualConnect
+        ? (accountId.trim() || `manual-linkedin-${slug}`)
+        : accountId.trim();
+      const resolvedAccessToken = isLinkedInManualConnect
+        ? "manual_mode_no_token"
+        : accessToken.trim();
       const connected = await connectSocialAccount({
         platform: connectPlatform,
         account_name: accountName.trim(),
-        account_id: accountId.trim(),
-        access_token: accessToken.trim(),
-        account_type: accountType,
+        account_id: resolvedAccountId,
+        access_token: resolvedAccessToken,
+        account_type: isLinkedInManualConnect ? "member" : accountType,
         publishing_supported: !isPersonal,
-        profile_url: profileUrl.trim() || undefined,
+        profile_url: profileUrl.trim() || (isLinkedInManualConnect ? "https://www.linkedin.com/feed/" : undefined),
       });
       setNotification(
-        connected.verification_status === "verified"
+        isLinkedInManualConnect
+          ? `Linked "${connected.account_name}" for LinkedIn – Manual Publishing.`
+          : connected.verification_status === "verified"
           ? `Verified and connected ${connectPlatform} Page "${connected.account_name}"!`
           : `Successfully connected ${connectPlatform} account!`
       );
@@ -271,7 +354,22 @@ function IntegrationsContent() {
     );
   };
 
-  const getAccountStatusBadge = (acc?: SocialAccount) => {
+  const getAccountStatusBadge = (platformId: string, acc?: SocialAccount) => {
+    if (platformId === "linkedin" && linkedinManualMode) {
+      if (acc) {
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/10 text-sky-300 border border-sky-500/30">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+            Connected – Manual Publishing
+          </span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/10 text-sky-300 border border-sky-500/30">
+          Manual Publishing Available
+        </span>
+      );
+    }
     if (!acc) {
       return (
         <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">
@@ -323,13 +421,15 @@ function IntegrationsContent() {
     },
     {
       id: "linkedin",
-      name: "LinkedIn",
+      name: "LinkedIn – Manual Publishing",
       isOAuth: false,
       iconColor: "text-sky-400 border-sky-500/30 bg-sky-500/10",
-      description: "Publish thought leadership, articles, and updates for individual members (with approved w_member_social permission) or Company Pages. No company page required for individual members.",
-      scopes: ["w_member_social", "r_liteprofile", "r_emailaddress"],
-      badge: "REST API",
-      eligibilityNote: "Supports individual member profiles (urn:li:person:...) and organization pages.",
+      description:
+        "LinkedIn operates in Manual Publishing Mode. Generate, approve, and schedule LinkedIn posts here, then use Copy Post & Open LinkedIn to publish manually. Automatic LinkedIn publishing requires an approved LinkedIn Developer App.",
+      scopes: ["Manual Copy & Post"],
+      badge: "Manual Publishing Available",
+      eligibilityNote:
+        "Personal profile publishing uses manual Copy Post & Open LinkedIn. Automatic LinkedIn publishing requires an approved LinkedIn Developer App.",
     },
     {
       id: "facebook",
@@ -435,7 +535,7 @@ function IntegrationsContent() {
                       </span>
                     </div>
 
-                    {getAccountStatusBadge(connectedAcc)}
+                    {getAccountStatusBadge(p.id, connectedAcc)}
                   </div>
 
                   <p className="text-xs text-slate-300 leading-relaxed">{p.description}</p>
@@ -445,7 +545,9 @@ function IntegrationsContent() {
                     {p.eligibilityNote}
                   </div>
 
-                  {connectedAcc && (
+                  {connectedAcc && (() => {
+                    const expiryInfo = getTokenExpiryInfo(connectedAcc.token_expires_at);
+                    return (
                     <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2 text-xs">
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400 text-[11px] uppercase font-bold tracking-wider">
@@ -474,6 +576,22 @@ function IntegrationsContent() {
                           </span>
                         )}
                       </div>
+                      {expiryInfo && (
+                        <div
+                          className={`px-2 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 ${
+                            expiryInfo.expired
+                              ? "bg-rose-950/40 border-rose-500/40 text-rose-300"
+                              : expiryInfo.expiringSoon
+                              ? "bg-amber-950/40 border-amber-500/40 text-amber-300"
+                              : "bg-slate-950/60 border-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {(expiryInfo.expired || expiryInfo.expiringSoon) && (
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{expiryInfo.label}</span>
+                        </div>
+                      )}
                       {connectedAcc.profile_url && (
                         <a
                           href={connectedAcc.profile_url}
@@ -486,49 +604,118 @@ function IntegrationsContent() {
                         </a>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
 
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
-                      {connectedAcc ? "Permission Verification Status" : "Required Scope (for Automated Dispatch)"}
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {p.scopes.map((s, idx) => {
-                        const verifiedList = connectedAcc?.verified_scopes || [];
-                        const isVerified = Boolean(connectedAcc && verifiedList.includes(s));
-                        const isMissing = Boolean(connectedAcc && !isVerified && connectedAcc.account_type !== "personal");
-                        const pillClass = isVerified
-                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                          : isMissing
-                          ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400";
-                        return (
-                          <span
-                            key={idx}
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${pillClass}`}
-                          >
-                            {isVerified ? `✓ ${s}` : isMissing ? `Missing: ${s}` : s}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    {connectedAcc?.missing_permissions && connectedAcc.missing_permissions.length > 0 && (
-                      <p className="text-[10px] text-amber-300">
-                        Missing permissions: {connectedAcc.missing_permissions.join(", ")}
+                  {p.id === "linkedin" && linkedinManualMode ? (
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
+                        Publishing Workflow
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2.5 py-0.5 rounded-md border bg-sky-500/10 border-sky-500/30 text-sky-300 text-[10px] font-semibold">
+                          LinkedIn – Manual Publishing
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md border bg-slate-900 border-slate-800 text-slate-400 text-[10px] font-mono">
+                          Copy Post → Open LinkedIn → Confirm
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        Automatic LinkedIn publishing requires an approved LinkedIn Developer App.
                       </p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
+                        {connectedAcc ? "Permission Verification Status" : "Required Scope (for Automated Dispatch)"}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {p.scopes.map((s, idx) => {
+                          const verifiedList = connectedAcc?.verified_scopes || [];
+                          const isVerified = Boolean(connectedAcc && verifiedList.includes(s));
+                          const isMissing = Boolean(connectedAcc && !isVerified && connectedAcc.account_type !== "personal");
+                          const pillClass = isVerified
+                            ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                            : isMissing
+                            ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                            : "bg-slate-900 border-slate-800 text-slate-400";
+                          return (
+                            <span
+                              key={idx}
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${pillClass}`}
+                            >
+                              {isVerified ? `✓ ${s}` : isMissing ? `Missing: ${s}` : s}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {connectedAcc?.missing_permissions && connectedAcc.missing_permissions.length > 0 && (
+                        <p className="text-[10px] text-amber-300">
+                          Missing permissions: {connectedAcc.missing_permissions.join(", ")}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-4 border-t border-slate-800/80">
                   {connectedAcc ? (
-                    <button
-                      onClick={() => handleDisconnect(connectedAcc)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-rose-950/30 text-xs font-semibold text-rose-300 border border-slate-800 hover:border-rose-500/30 transition-colors"
-                    >
-                      <Unlink className="w-3.5 h-3.5" />
-                      Disconnect Account
-                    </button>
+                    <div className="space-y-2">
+                      {p.id === "linkedin" && linkedinManualMode ? (
+                        <a
+                          href="https://www.linkedin.com/feed/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-xs font-semibold text-sky-200 border border-sky-500/30 transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Open LinkedIn</span>
+                        </a>
+                      ) : p.id === "linkedin" && (() => {
+                        const exp = getTokenExpiryInfo(connectedAcc.token_expires_at);
+                        const needsReconnect = Boolean(
+                          exp?.expired ||
+                            exp?.expiringSoon ||
+                            (connectedAcc.missing_permissions && connectedAcc.missing_permissions.length > 0)
+                        );
+                        if (!needsReconnect) return null;
+                        return (
+                          <button
+                            onClick={handleConnectLinkedIn}
+                            disabled={connectingLinkedIn}
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white transition-colors disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Reconnect LinkedIn (OAuth)</span>
+                          </button>
+                        );
+                      })()}
+                      <button
+                        onClick={() => handleDisconnect(connectedAcc)}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-rose-950/30 text-xs font-semibold text-rose-300 border border-slate-800 hover:border-rose-500/30 transition-colors"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        Disconnect Account
+                      </button>
+                    </div>
+                  ) : p.id === "linkedin" && linkedinManualMode ? (
+                    <div className="space-y-2">
+                      <a
+                        href="https://www.linkedin.com/feed/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-xs font-bold text-sky-200 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Open LinkedIn</span>
+                      </a>
+                      <button
+                        onClick={() => openConnectModal(p.id)}
+                        className="w-full text-center text-[11px] text-slate-400 hover:text-slate-200 underline block"
+                      >
+                        Link LinkedIn Profile Name (Optional)
+                      </button>
+                    </div>
                   ) : p.isOAuth ? (
                     <div className="space-y-2">
                       {p.id === "instagram" ? (
@@ -546,6 +733,24 @@ function IntegrationsContent() {
                             <>
                               <Link2 className="w-3.5 h-3.5" />
                               <span>Connect Instagram (OAuth)</span>
+                            </>
+                          )}
+                        </button>
+                      ) : p.id === "linkedin" ? (
+                        <button
+                          onClick={handleConnectLinkedIn}
+                          disabled={connectingLinkedIn}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-xs font-bold text-white shadow-lg shadow-sky-500/10 transition-all disabled:opacity-50"
+                        >
+                          {connectingLinkedIn ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Connecting via LinkedIn OAuth...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="w-3.5 h-3.5" />
+                              <span>Connect LinkedIn</span>
                             </>
                           )}
                         </button>
@@ -765,37 +970,43 @@ function IntegrationsContent() {
               )}
 
               {/* Account Type Selector */}
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  Account Type
-                </label>
-                <select
-                  value={accountType}
-                  onChange={(e) => setAccountType(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
-                >
-                  {connectPlatform === "linkedin" && (
-                    <>
-                      <option value="member">Individual Member Profile (urn:li:person:...) — Individual Profile</option>
-                      <option value="page">Company / Organization Page (urn:li:organization:...)</option>
-                    </>
-                  )}
-                  {connectPlatform === "facebook" && (
-                    <option value="personal">Personal Profile (Manual Copy & Post Workflow)</option>
-                  )}
-                  {connectPlatform === "instagram" && (
-                    <>
-                      <option value="professional">Professional (Creator or Business Account)</option>
-                      <option value="personal">Personal Account (Manual Copy & Post Workflow)</option>
-                    </>
-                  )}
-                </select>
-                <span className="text-[10px] text-slate-500 mt-1 block">
-                  {accountType === "personal"
-                    ? "Note: Personal accounts enable AI content generation and 1-click manual copy. Official Meta APIs restrict automated dispatch on personal profiles."
-                    : "Automated API publishing supported with verified permissions."}
-                </span>
-              </div>
+              {connectPlatform === "linkedin" && linkedinManualMode ? (
+                <div className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/20 text-[11px] text-sky-200">
+                  LinkedIn is operating in Manual Publishing Mode. Optionally save your LinkedIn profile name for display; no OAuth app or API token is required.
+                </div>
+              ) : (
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    Account Type
+                  </label>
+                  <select
+                    value={accountType}
+                    onChange={(e) => setAccountType(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                  >
+                    {connectPlatform === "linkedin" && (
+                      <>
+                        <option value="member">Individual Member Profile (urn:li:person:...) — Individual Profile</option>
+                        <option value="page">Company / Organization Page (urn:li:organization:...)</option>
+                      </>
+                    )}
+                    {connectPlatform === "facebook" && (
+                      <option value="personal">Personal Profile (Manual Copy & Post Workflow)</option>
+                    )}
+                    {connectPlatform === "instagram" && (
+                      <>
+                        <option value="professional">Professional (Creator or Business Account)</option>
+                        <option value="personal">Personal Account (Manual Copy & Post Workflow)</option>
+                      </>
+                    )}
+                  </select>
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    {accountType === "personal"
+                      ? "Note: Personal accounts enable AI content generation and 1-click manual copy. Official Meta APIs restrict automated dispatch on personal profiles."
+                      : "Automated API publishing supported with verified permissions."}
+                  </span>
+                </div>
+              )}
 
               <div>
                 <label className="text-xs font-medium text-slate-300 block mb-1">
@@ -815,41 +1026,45 @@ function IntegrationsContent() {
                 />
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  Platform Account / URN ID
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder={
-                    connectPlatform === "linkedin"
-                      ? "e.g. urn:li:person:123456"
-                      : "e.g. 1029384756"
-                  }
-                  value={accountId}
-                  onChange={(e) => setAccountId(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
-                />
-              </div>
+              {!(connectPlatform === "linkedin" && linkedinManualMode) && (
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-slate-300 block mb-1">
+                      Platform Account / URN ID
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder={
+                        connectPlatform === "linkedin"
+                          ? "e.g. urn:li:person:123456"
+                          : "e.g. 1029384756"
+                      }
+                      value={accountId}
+                      onChange={(e) => setAccountId(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
+                    />
+                  </div>
 
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  Access Token
-                </label>
-                <input
-                  type="password"
-                  required
-                  autoComplete="off"
-                  placeholder="••••••••••••••••••••••••••••••••"
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
-                />
-                <span className="text-[10px] text-slate-500 mt-1 block">
-                  Encrypted with Fernet AES at rest on backend. Never displayed back in UI.
-                </span>
-              </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-300 block mb-1">
+                      Access Token
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      autoComplete="off"
+                      placeholder="••••••••••••••••••••••••••••••••"
+                      value={accessToken}
+                      onChange={(e) => setAccessToken(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-1 block">
+                      Encrypted with Fernet AES at rest on backend. Never displayed back in UI.
+                    </span>
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="text-xs font-medium text-slate-300 block mb-1">

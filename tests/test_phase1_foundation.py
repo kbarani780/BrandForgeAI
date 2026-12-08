@@ -258,7 +258,8 @@ class TestSecureAccountDisconnection:
 
 
 class TestLinkedInAuthorizationSafeguards:
-    def test_empty_or_missing_scopes_rejected(self):
+    def test_empty_or_missing_scopes_rejected(self, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         pub = LinkedInPublisher()
         for scopes in ([], None):
             member_acc = SocialAccount(
@@ -275,7 +276,8 @@ class TestLinkedInAuthorizationSafeguards:
             assert ok is False
             assert "w_member_social" in (msg or "")
 
-    def test_member_vs_organization_scopes_and_unsupported_types(self):
+    def test_member_vs_organization_scopes_and_unsupported_types(self, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         pub = LinkedInPublisher()
 
         # Member with w_member_social -> allowed
@@ -339,6 +341,7 @@ class TestLinkedInAuthorizationSafeguards:
 class TestDeterministicAccountSelection:
     @pytest.mark.anyio
     async def test_ambiguous_accounts_fail_safely_while_explicit_id_succeeds(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         acc1 = SocialAccount(
             platform="linkedin",
             account_name="Member Profile",
@@ -454,6 +457,7 @@ class TestSchedulerFairnessAndConcurrency:
     async def test_manual_and_unconnected_posts_do_not_starve_eligible_auto_posts(
         self, setup_test_db, monkeypatch
     ):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         # Connected eligible LinkedIn account; NO Facebook account connected
         li_acc = SocialAccount(
             platform="linkedin",
@@ -534,6 +538,7 @@ class TestSchedulerFairnessAndConcurrency:
 
     @pytest.mark.anyio
     async def test_atomic_lock_prevents_concurrent_duplicate_publish(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         acc = SocialAccount(
             platform="linkedin",
             account_name="Lock Account",

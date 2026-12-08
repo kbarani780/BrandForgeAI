@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.models import Automation, BrandStrategy
+from app.services.linkedin_oauth import is_linkedin_manual_mode
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +73,16 @@ def build_automations_from_strategy(
     tomorrow = now + timedelta(days=1)
 
     # Define the 6 core workflows
+    linkedin_manual = is_linkedin_manual_mode()
     specs = [
         {
             "name": f"{strategy.brand_name} LinkedIn Thought Leadership",
             "platform": "linkedin",
-            "description": "Autonomous generation and publishing of in-depth LinkedIn articles, frameworks, and perspective posts.",
+            "description": (
+                "Autonomous generation of in-depth LinkedIn articles, frameworks, and perspective posts (Manual Copy & Post publishing)."
+                if linkedin_manual
+                else "Autonomous generation and publishing of in-depth LinkedIn articles, frameworks, and perspective posts."
+            ),
             "frequency": "weekly",
             "preferred_days": ["Tuesday", "Thursday", "Saturday"],
             "preferred_time": "08:30",

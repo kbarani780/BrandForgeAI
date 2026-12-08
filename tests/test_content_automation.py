@@ -183,7 +183,8 @@ class TestBackgroundSchedulerAndRecovery:
         assert "interrupted by an unexpected backend restart" in stuck_post.error_message
 
     @pytest.mark.anyio
-    async def test_scheduler_sweep_dispatches_due_post(self, setup_test_db):
+    async def test_scheduler_sweep_dispatches_due_post(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         # Create an account
         acc = SocialAccount(
             platform="linkedin",
@@ -479,6 +480,7 @@ class TestScheduledPublishingWorkflowE2E:
 
     @pytest.mark.anyio
     async def test_due_post_scheduler_detection_and_success_flow(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         self._create_social_account(setup_test_db, platform="linkedin")
 
         # Create a post scheduled in the past (due for publishing)
@@ -595,6 +597,7 @@ class TestScheduledPublishingWorkflowE2E:
 
     @pytest.mark.anyio
     async def test_concurrent_scheduler_execution_duplicate_prevention(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         self._create_social_account(setup_test_db, platform="linkedin")
 
         # Create due post
@@ -666,6 +669,7 @@ class TestScheduledPublishingWorkflowE2E:
 
     @pytest.mark.anyio
     async def test_zero_real_social_network_calls_during_publishing(self, setup_test_db, monkeypatch):
+        monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "api")
         self._create_social_account(setup_test_db, platform="linkedin")
 
         # Monkeypatch httpx.AsyncClient.post to block any real HTTP requests to external social APIs

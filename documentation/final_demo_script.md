@@ -7,7 +7,7 @@
 > **Demo Safety Rules:**
 > - **Do not** delete existing user strategies, automations, or scheduled posts during the presentation.
 > - **Do not** publish real posts to live Instagram/Facebook/LinkedIn accounts during the demo.
-> - **Do not** click Disconnect on the connected Instagram account (`@southcultentertainment`) or open `.env` on screen.
+> - **Do not** click Disconnect on the connected Instagram (`@southcultentertainment`) or Facebook (`Taromeka`) accounts, or open `.env` on screen.
 > - Describe AI market research outputs accurately as **LLM-synthesized strategic hypotheses**, not independently verified empirical market surveys.
 
 ---
@@ -19,8 +19,8 @@
    docker compose ps
    ```
 2. Open two browser tabs:
-   - Tab 1: [http://localhost:3000](http://localhost:3000) (Dashboard)
-   - Tab 2: [http://localhost:8000/docs](http://localhost:8000/docs) (FastAPI Swagger OpenAPI UI)
+   - Tab 1: [http://localhost:3000/dashboard](http://localhost:3000/dashboard) (Dashboard; Landing page at [http://localhost:3000](http://localhost:3000))
+   - Tab 2: [http://localhost:8000/api/v1/status](http://localhost:8000/api/v1/status) *(or [http://localhost:8000/docs](http://localhost:8000/docs) when `ENVIRONMENT=development`)*
 3. Keep the sample brief and captions below handy for copy-paste.
 
 ---
@@ -104,20 +104,20 @@ If creating a manual draft post during the calendar walkthrough, use one of thes
   1. Click a generated `pending_approval` post and demonstrate **Reject** with a required reason (e.g., *"Needs a clearer customer benefit in the opening hook."*). Explain that `rejected` posts cannot jump straight to `scheduled`—they must return to `draft` for revision.
   2. Select another draft/pending post and click **Approve** / **Schedule** with a future date to show it enter `scheduled` status.
 
-### 6. Manual Publishing Preparation — Zero External Posting (`10:30 – 12:00`)
-* **UI Action:** Open a scheduled or approved post and click **Prepare Manual Publishing** (`GET /api/v1/content/posts/{id}/manual-prep`).
+### 6. LinkedIn Manual Publishing & Copy & Post — Zero External Posting (`10:30 – 12:00`)
+* **UI Action:** Open a scheduled or approved LinkedIn post and demonstrate **Copy Post** + **Open LinkedIn** (`https://www.linkedin.com/feed/`).
 * **Highlight:**
-  - Displays the formatted caption + hashtags ready to copy to clipboard and the platform destination URL.
-  - Explicitly note that the post status **does not change** on `manual-prep`—and do **not** trigger live auto-publishing during the demo.
+  - Displays the formatted caption + hashtags ready to copy to clipboard and opens `https://www.linkedin.com/feed/` safely.
+  - Explicitly note that copying or opening LinkedIn **does not** mark the post as published—only clicking **I Have Published This Post** records `Published Manually` (`publication_method="manual"`), and do **not** trigger live auto-publishing during the demo.
 * **Narration:**
-  > "Users with personal Instagram or Facebook profiles—or zero connected accounts—are never locked out. Manual Copy & Post prepares everything in one click while keeping publication confirmation explicit and duplicate-protected."
+  > "LinkedIn operates in Manual Publishing Mode (`Copy Post` -> `Open LinkedIn` -> `I Have Published This Post`), and users with personal Instagram or Facebook profiles—or zero connected accounts—are never locked out."
 
-### 7. Connected Instagram Account & Platform Restrictions (`12:00 – 13:30`)
-* **UI Action:** Open **Integrations** (`/integrations`) and point out the connected `@southcultentertainment` card (`Connected (Auto-Publish)`). Briefly show **Backend Swagger** (`http://localhost:8000/docs`) and `GET /api/v1/integrations/instagram/status`.
+### 7. Connected Meta Accounts & Platform Restrictions (`12:00 – 13:30`)
+* **UI Action:** Open **Integrations** (`/integrations`) and point out the connected `@southcultentertainment` (Instagram) and `Taromeka` (Facebook Page) cards alongside **LinkedIn – Manual Publishing** (`Manual Publishing Available`). Briefly check `GET /api/v1/integrations/instagram/status` and `GET /api/v1/integrations/linkedin/status`.
 * **Explain Technical & Policy Boundaries Clearly:**
-  - **Account Type:** Automated Meta Graph API v21.0 publishing supports **Instagram Professional (Business or Creator)** accounts and **Facebook Pages** only. Personal profiles are blocked at the selector/adapter level and routed to manual Copy & Post.
+  - **Account Type:** Automated Meta Graph API publishing supports **Instagram Professional (Business or Creator)** accounts and **Facebook Pages** only. Personal profiles are blocked at the selector/adapter level and routed to manual Copy & Post.
   - **Container Lifecycle Hardening:** Behind the scenes, `InstagramPublisher` performs container creation (`POST /{ig-user-id}/media`), bounded `GET /{creation_id}?fields=status_code` polling (`IN_PROGRESS` -> `FINISHED`, aborting on `ERROR`/`EXPIRED`/timeout), `POST /{ig-user-id}/media_publish`, and `GET /{media_id}?fields=id,permalink` retrieval, guarded by atomic DB locks and secret-redacted logs.
-  - **Current Restrictions:** Connected `@southcultentertainment` operates under Meta **Unified Login** (`instagram_content_publish` granted), while public multi-user onboarding requires **Meta App Review / Live Mode** approval. LinkedIn and Facebook currently support manual token connection + mock-verified publisher adapters rather than automated OAuth flows.
+  - **Current Restrictions:** Connected `@southcultentertainment` and `Taromeka` operate under Meta Login (`instagram_content_publish` / Facebook Page scopes granted), while public multi-user onboarding requires **Meta App Review / Live Mode** approval. LinkedIn uses Manual Publishing Mode (`LINKEDIN_PUBLISHING_MODE=manual`) while LinkedIn Developer App approval (requiring a Company Page) is unavailable; the OAuth 2.0 + Posts API code remains preserved behind `LINKEDIN_PUBLISHING_MODE=api`.
 
 ### 8. Wrap-Up & Q&A Transition (`13:30 – 14:30`)
 * Return to **Dashboard** (`/`) to summarize the end-to-end flow: Strategy Synthesis -> 6 Automations -> Approval Guardrails -> Calendar Scheduling -> Manual or Eligible Automated Publishing -> Telemetry.

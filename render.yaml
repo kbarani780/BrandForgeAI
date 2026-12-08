@@ -1,0 +1,128 @@
+# ==============================================================================
+# BrandForge AI – Render Infrastructure Blueprint (Backend + Worker + PostgreSQL)
+# Frontend remains hosted separately on Vercel.
+# Review settings and approve before importing/deploying in Render.
+# ==============================================================================
+
+databases:
+  - name: brandforge-db
+    databaseName: brandforge
+    user: brandforge
+    postgresMajorVersion: "16"
+    plan: basic-256mb
+    region: oregon
+
+envVarGroups:
+  - name: brandforge-shared-secrets
+    envVars:
+      - key: TOKEN_ENCRYPTION_SECRET
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: INSTAGRAM_APP_ID
+        sync: false
+      - key: INSTAGRAM_APP_SECRET
+        sync: false
+      - key: FACEBOOK_APP_ID
+        sync: false
+      - key: FACEBOOK_APP_SECRET
+        sync: false
+      - key: LINKEDIN_CLIENT_SECRET
+        sync: false
+
+services:
+  # ----------------------------------------------------------------------------
+  # FastAPI Web API Service
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: brandforge-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeployTrigger: commit
+    healthCheckPath: /health/ready
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - fromGroup: brandforge-shared-secrets
+      - key: ENVIRONMENT
+        value: production
+      - key: RUN_MIGRATIONS_ON_STARTUP
+        value: "false"
+      - key: ENABLE_BACKGROUND_SCHEDULER
+        value: "false"
+      - key: STRICT_PRODUCTION_OAUTH_URLS
+        value: "true"
+      # Set explicitly for Render's dynamic edge reverse proxy (never used as an auth signal).
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: brandforge-db
+          property: connectionString
+      - key: CORS_ORIGINS
+        sync: false
+      - key: NVIDIA_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
+      - key: INSTAGRAM_CONFIG_ID
+        sync: false
+      - key: INSTAGRAM_REDIRECT_URI
+        sync: false
+      - key: INSTAGRAM_FRONTEND_REDIRECT_URL
+        sync: false
+      - key: INSTAGRAM_SCOPES
+        value: instagram_business_basic,instagram_business_content_publish
+      - key: FACEBOOK_CONFIG_ID
+        sync: false
+      - key: FACEBOOK_REDIRECT_URI
+        sync: false
+      - key: FACEBOOK_FRONTEND_REDIRECT_URL
+        sync: false
+      - key: FACEBOOK_SCOPES
+        value: pages_show_list,pages_read_engagement,pages_manage_posts
+      - key: LINKEDIN_CLIENT_ID
+        sync: false
+      - key: LINKEDIN_REDIRECT_URI
+        sync: false
+      - key: LINKEDIN_FRONTEND_REDIRECT_URL
+        sync: false
+      - key: LINKEDIN_SCOPES
+        value: openid profile email w_member_social
+      - key: LINKEDIN_API_VERSION
+        value: "202611"
+
+  # ----------------------------------------------------------------------------
+  # Dedicated Background Scheduler Worker
+  # ----------------------------------------------------------------------------
+  - type: worker
+    name: brandforge-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python -m app.worker
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeployTrigger: commit
+    envVars:
+      - fromGroup: brandforge-shared-secrets
+      - key: ENVIRONMENT
+        value: production
+      - key: RUN_MIGRATIONS_ON_STARTUP
+        value: "false"
+      - key: ENABLE_BACKGROUND_SCHEDULER
+        value: "true"
+      - key: SCHEDULER_INTERVAL_SECONDS
+        value: "30"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: brandforge-db
+          property: connectionString
+      - key: NVIDIA_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
+      - key: LINKEDIN_API_VERSION
+        value: "202611"

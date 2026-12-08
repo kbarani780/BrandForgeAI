@@ -62,6 +62,13 @@ services:
       FACEBOOK_REDIRECT_URI: ${FACEBOOK_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/facebook/callback}
       FACEBOOK_FRONTEND_REDIRECT_URL: ${FACEBOOK_FRONTEND_REDIRECT_URL:-http://localhost:3000/integrations}
       FACEBOOK_SCOPES: ${FACEBOOK_SCOPES:-pages_show_list,pages_read_engagement,pages_manage_posts}
+      LINKEDIN_PUBLISHING_MODE: ${LINKEDIN_PUBLISHING_MODE:-manual}
+      LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID:-}
+      LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET:-}
+      LINKEDIN_REDIRECT_URI: ${LINKEDIN_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/linkedin/callback}
+      LINKEDIN_FRONTEND_REDIRECT_URL: ${LINKEDIN_FRONTEND_REDIRECT_URL:-http://localhost:3000/integrations}
+      LINKEDIN_SCOPES: ${LINKEDIN_SCOPES:-openid profile email w_member_social}
+      LINKEDIN_API_VERSION: ${LINKEDIN_API_VERSION:-202611}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     networks:
