@@ -48,20 +48,20 @@ export function StrategyCard({ strategy, onDelete }: StrategyCardProps) {
   return (
     <Link
       href={`/strategies/${strategy.strategy_id}`}
-      className="block p-5 rounded-2xl bg-[#0d1322] border border-slate-800/80 hover:border-brand-500/40 hover:bg-[#11192e] transition-all group shadow-sm focus:outline-none focus:ring-1 focus:ring-brand-500"
+      className="block p-5 rounded-2xl bg-white border border-slate-200 hover:border-brand-300 hover:bg-slate-50/70 dark:bg-[#0d1322] dark:border-slate-800/80 dark:hover:border-brand-500/40 dark:hover:bg-[#11192e] transition-all group shadow-sm focus:outline-none focus:ring-1 focus:ring-brand-500"
     >
       <div className="flex items-start justify-between gap-4 mb-3">
         <div className="min-w-0 flex-1">
-          <h4 className="text-base font-semibold text-slate-100 group-hover:text-brand-300 transition-colors truncate">
+          <h4 className="text-base font-semibold text-slate-900 group-hover:text-brand-600 dark:text-slate-100 dark:group-hover:text-brand-300 transition-colors truncate">
             {strategy.brand_name}
           </h4>
-          <p className="text-xs text-slate-400 mt-0.5 truncate">{strategy.industry}</p>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">{strategy.industry}</p>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {strategy.critic_score !== null && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 shrink-0">
-              <span className="text-xs font-bold text-emerald-400">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 dark:bg-slate-900 dark:border-slate-800 shrink-0">
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
                 {strategy.critic_score.toFixed(1)}
               </span>
               <span className="text-[10px] text-slate-500">/10</span>
@@ -101,7 +101,7 @@ export function StrategyCard({ strategy, onDelete }: StrategyCardProps) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-4 text-xs text-slate-400">
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-800">
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 dark:bg-slate-900/80 dark:border-slate-800 dark:text-slate-400">
           <Globe className="w-3 h-3 text-slate-500" />
           {strategy.geographic_market}
         </span>

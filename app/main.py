@@ -20,8 +20,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.v1.brand import router as brand_router
 from app.api.v1.automations import router as automations_router
+from app.api.v1.chat import router as chat_router
 from app.api.v1.content import router as content_router
 from app.api.v1.integrations import router as integrations_router
+from app.api.v1.media import router as media_router
 from app.database.database import check_database_readiness, get_db, validate_database_config
 from app.services.crypto import is_production
 from app.services.log_security import install_secret_redaction_logging
@@ -451,6 +453,8 @@ def create_app(cors_origins: Optional[List[str]] = None) -> FastAPI:
     app_instance.include_router(automations_router, prefix="/api/v1", tags=["Automations"])
     app_instance.include_router(content_router, prefix="/api/v1", tags=["Content & Calendar"])
     app_instance.include_router(integrations_router, prefix="/api/v1", tags=["Integrations"])
+    app_instance.include_router(media_router, prefix="/api/v1", tags=["Media & Content Library"])
+    app_instance.include_router(chat_router, prefix="/api/v1", tags=["Chat Workspace"])
 
     # Register root routes
     _register_routes(app_instance)

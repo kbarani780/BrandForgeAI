@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, Cpu, Database, KeyRound, Shield, Sparkles } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Cpu, Database, Image as ImageIcon, Shield, Sparkles } from "lucide-react";
 import { Header } from "@/components/Header";
+import { ThemeToggleButton } from "@/components/ThemeContext";
 
 export default function SettingsPage() {
   return (
@@ -20,6 +21,17 @@ export default function SettingsPage() {
           <ArrowLeft className="w-3.5 h-3.5" />
           Back to Dashboard
         </Link>
+
+        {/* Theme & Appearance Section */}
+        <div className="p-6 rounded-3xl bg-[#0d1322] border border-slate-800/80 shadow-sm flex items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-100">Theme & Appearance</h3>
+            <p className="text-xs text-slate-400">
+              Switch seamlessly between Light and Dark themes (persisted across sessions without page-load flash)
+            </p>
+          </div>
+          <ThemeToggleButton />
+        </div>
 
         {/* AI Provider Section */}
         <div className="p-6 rounded-3xl bg-[#0d1322] border border-slate-800/80 shadow-sm space-y-5">

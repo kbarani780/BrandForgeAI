@@ -2,34 +2,274 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --background: #080c14;
-  --foreground: #f8fafc;
+:root,
+html.light {
+  --bf-bg: #f8fafc;
+  --bf-surface: #ffffff;
+  --bf-surface-subtle: #f1f5f9;
+  --bf-surface-elevated: #ffffff;
+  --bf-input: #ffffff;
+  --bf-border: #e2e8f0;
+  --bf-border-strong: #cbd5e1;
+  --bf-text: #0f172a;
+  --bf-text-secondary: #475569;
+  --bf-text-muted: #64748b;
+  --background: var(--bf-bg);
+  --foreground: var(--bf-text);
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: #94a3b8;
+}
+
+html.dark {
+  --bf-bg: #080c14;
+  --bf-surface: #0d1322;
+  --bf-surface-subtle: #0a0e17;
+  --bf-surface-elevated: #131c31;
+  --bf-input: #0f172a;
+  --bf-border: #1e293b;
+  --bf-border-strong: #334155;
+  --bf-text: #f8fafc;
+  --bf-text-secondary: #cbd5e1;
+  --bf-text-muted: #94a3b8;
+  --background: var(--bf-bg);
+  --foreground: var(--bf-text);
+  --scrollbar-track: #080c14;
+  --scrollbar-thumb: #1e293b;
+  --scrollbar-thumb-hover: #334155;
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--bf-text);
+  background: var(--bf-bg);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   overflow-x: hidden;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
-/* Custom scrollbar for sleek dark look */
+/* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #080c14;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--scrollbar-thumb-hover);
 }
 
+/* ---------------------------------------------------------------------------
+ * Light-Theme Semantic Compatibility Layer
+ * Ensures all app pages, modals, badges, alerts, and inputs maintain accessible
+ * high contrast in Light Mode without altering Dark Mode styling.
+ * --------------------------------------------------------------------------- */
+html.light [class*="bg-[#080c14]"] {
+  background-color: var(--bf-bg) !important;
+}
+
+html.light [class*="bg-[#0a0e17]"] {
+  background-color: var(--bf-surface) !important;
+}
+
+html.light [class*="bg-[#0d1322]"],
+html.light [class*="bg-[#11192e]"],
+html.light .bg-surface-50,
+html.light .bg-surface-100,
+html.light [class*="bg-surface-100/"] {
+  background-color: var(--bf-surface) !important;
+}
+
+html.light [class*="bg-slate-950"],
+html.light [class*="bg-slate-900"] {
+  background-color: var(--bf-surface-subtle) !important;
+}
+
+html.light [class*="bg-slate-800"] {
+  background-color: #e2e8f0 !important;
+}
+
+html.light [class*="bg-black/4"],
+html.light [class*="bg-black/5"] {
+  background-color: #f1f5f9 !important;
+}
+
+html.light [class*="border-slate-800"],
+html.light [class*="border-slate-700"] {
+  border-color: var(--bf-border) !important;
+}
+
+/* Crisp light shadows on card surfaces */
+html.light [class*="bg-[#0d1322]"] {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+/* Typography contrast */
+html.light .text-slate-100,
+html.light .text-slate-200,
+html.light .text-slate-300 {
+  color: #0f172a !important;
+}
+
+html.light .text-slate-400 {
+  color: #475569 !important;
+}
+
+html.light .text-slate-500 {
+  color: #64748b !important;
+}
+
+/* Headings, bold labels, and text-white on non-colored/non-gradient surfaces */
+html.light .text-white:not([class*="bg-brand-"]):not([class*="bg-gradient-"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-amber-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-purple-"]):not([class*="bg-pink-"]):not([class*="bg-slate-9"]) {
+  color: #0f172a !important;
+}
+
+html.light .hover\:text-white:hover {
+  color: #0f172a !important;
+}
+
+/* Accessible dark accent text on pale Light Mode surfaces */
+html.light .text-brand-200,
+html.light .text-brand-300,
+html.light .text-brand-400 {
+  color: #4338ca !important;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400,
+html.light [class*="text-emerald-400/"] {
+  color: #047857 !important;
+}
+
+html.light .text-amber-200,
+html.light .text-amber-300,
+html.light .text-amber-400,
+html.light [class*="text-amber-400/"] {
+  color: #b45309 !important;
+}
+
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400,
+html.light [class*="text-rose-400/"],
+html.light .text-red-200,
+html.light .text-red-300,
+html.light .text-red-400 {
+  color: #be123c !important;
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300,
+html.light .text-sky-400,
+html.light [class*="text-sky-400/"] {
+  color: #0369a1 !important;
+}
+
+html.light .text-indigo-200,
+html.light .text-indigo-300,
+html.light .text-indigo-400 {
+  color: #4338ca !important;
+}
+
+html.light .text-purple-200,
+html.light .text-purple-300,
+html.light .text-purple-400,
+html.light .text-accent-purple {
+  color: #7e22ce !important;
+}
+
+html.light .text-teal-200,
+html.light .text-teal-300,
+html.light .text-teal-400 {
+  color: #0f766e !important;
+}
+
+html.light .text-pink-200,
+html.light .text-pink-300,
+html.light .text-pink-400 {
+  color: #be185d !important;
+}
+
+html.light .text-accent-cyan {
+  color: #0e7490 !important;
+}
+
+/* Alert & status banners using dark *-950 / *-900 backgrounds */
+html.light [class*="bg-emerald-950"],
+html.light [class*="bg-emerald-900"] {
+  background-color: #ecfdf5 !important;
+  border-color: #a7f3d0 !important;
+}
+
+html.light [class*="bg-red-950"],
+html.light [class*="bg-red-900"],
+html.light [class*="bg-rose-950"],
+html.light [class*="bg-rose-900"] {
+  background-color: #fff1f2 !important;
+  border-color: #fecdd3 !important;
+}
+
+html.light [class*="bg-amber-950"],
+html.light [class*="bg-amber-900"] {
+  background-color: #fffbeb !important;
+  border-color: #fde68a !important;
+}
+
+html.light [class*="bg-brand-950"],
+html.light [class*="bg-indigo-950"] {
+  background-color: #eef2ff !important;
+  border-color: #c7d2fe !important;
+}
+
+html.light [class*="bg-sky-950"] {
+  background-color: #f0f9ff !important;
+  border-color: #bae6fd !important;
+}
+
+html.light [class*="bg-purple-950"] {
+  background-color: #faf5ff !important;
+  border-color: #e9d5ff !important;
+}
+
+/* Clean white inputs, selects & textareas in Light Mode */
+html.light input:not([type="checkbox"]):not([type="radio"]),
+html.light textarea,
+html.light select {
+  background-color: var(--bf-input) !important;
+  border-color: var(--bf-border-strong) !important;
+  color: var(--bf-text) !important;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b !important;
+}
+
+/* Preserve white text on explicit gradient or saturated solid buttons/badges */
+html.light .bg-gradient-to-r.text-white,
+html.light .bg-gradient-to-tr.text-white,
+html.light .bg-gradient-to-br.text-white,
+html.light [class*="bg-gradient-"] .text-white,
+html.light .bg-brand-600,
+html.light .bg-brand-600 *,
+html.light .bg-emerald-600,
+html.light .bg-emerald-600 *,
+html.light .bg-rose-600,
+html.light .bg-rose-600 *,
+html.light .bg-slate-900.text-white,
+html.light button.text-white[class*="bg-brand-"],
+html.light button.text-white[class*="bg-emerald-"],
+html.light button.text-white[class*="bg-rose-"],
+html.light a.text-white[class*="bg-brand-"],
+html.light a.text-white[class*="bg-gradient-"],
+html.light .text-white.hover\:text-white:hover {
+  color: #ffffff !important;
+}

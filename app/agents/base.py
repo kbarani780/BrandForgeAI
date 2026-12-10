@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, Generic, Optional, Type, TypeVar
+import time
+from typing import Any, Dict, Generic, Optional, Tuple, Type, TypeVar
+import httpx
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,9 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+DEFAULT_AGENT_TIMEOUT_SECONDS = 60.0
+
+_SHARED_AGENT_CLIENTS: Dict[Tuple[str, str, float], Any] = {}
 
 
 class AgentError(Exception):
@@ -96,13 +101,11 @@ class BaseAgent(Generic[T]):
 
     def get_client(self) -> Any:
         """
-        Return an AsyncOpenAI client configured for NVIDIA NIM (or OpenRouter).
-        Raises AgentConfigurationError if credentials are not set.
+        Return a pooled AsyncOpenAI client configured for NVIDIA NIM (or OpenRouter)
+        with configurable timeouts. Raises AgentConfigurationError if credentials are not set.
         """
         if self._client is not None:
             return self._client
-
-        from openai import AsyncOpenAI
 
         api_key = (
             os.getenv("NVIDIA_API_KEY", "").strip()
@@ -119,10 +122,32 @@ class BaseAgent(Generic[T]):
         else:
             base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
 
-        return AsyncOpenAI(
+        raw_timeout = (
+            os.getenv("AI_AGENT_TIMEOUT_SECONDS", "").strip()
+            or os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "").strip()
+        )
+        timeout_val = DEFAULT_AGENT_TIMEOUT_SECONDS
+        if raw_timeout:
+            try:
+                timeout_val = max(5.0, float(raw_timeout))
+            except ValueError:
+                pass
+
+        cache_key = (api_key, base_url, timeout_val)
+        cached = _SHARED_AGENT_CLIENTS.get(cache_key)
+        if cached is not None:
+            return cached
+
+        from openai import AsyncOpenAI
+
+        client = AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
+            timeout=httpx.Timeout(timeout_val, connect=10.0),
+            max_retries=1,
         )
+        _SHARED_AGENT_CLIENTS[cache_key] = client
+        return client
 
     def get_model(self) -> str:
         """
@@ -143,9 +168,9 @@ class BaseAgent(Generic[T]):
 
     def build_system_message(self) -> str:
         """
-        Construct the complete system message including strict JSON schema guidance.
+        Construct the complete system message including compact JSON schema guidance.
         """
-        schema_json = json.dumps(self.output_schema.model_json_schema(), indent=2)
+        schema_json = json.dumps(self.output_schema.model_json_schema(), separators=(",", ":"))
         required_fields = list(self.output_schema.model_fields.keys())
         guidance = (
             f"{self.system_prompt.strip()}\n\n"
@@ -172,6 +197,7 @@ class BaseAgent(Generic[T]):
         ]
 
         logger.info("Agent [%s] sending async completion request (model: %s).", self.name, model)
+        t_start = time.perf_counter()
 
         for attempt in range(2):
             try:
@@ -197,7 +223,10 @@ class BaseAgent(Generic[T]):
                 ) from exc
 
             try:
-                return self.parse_and_validate(raw_content)
+                validated = self.parse_and_validate(raw_content)
+                elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+                logger.info("Agent [%s] completed in %.1fms (attempt %d).", self.name, elapsed_ms, attempt + 1)
+                return validated
             except AgentOutputValidationError as err:
                 if attempt == 0:
                     logger.warning(

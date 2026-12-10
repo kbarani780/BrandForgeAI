@@ -116,12 +116,17 @@ export interface Automation {
   brand_name: string;
   name: string;
   platform: string; // linkedin, instagram, facebook, multi-platform, planning, approval
+  platforms?: string[];
   description?: string | null;
-  status: "active" | "paused" | "draft";
+  status: "active" | "paused" | "draft" | "completed";
   frequency: string;
   preferred_days: string[];
   preferred_time: string;
   timezone: string;
+  posts_per_day?: number;
+  publish_mode?: "auto" | "manual" | string;
+  retry_count?: number;
+  max_retries?: number;
   content_type: string;
   brand_voice: string;
   target_audience: string;
@@ -129,6 +134,7 @@ export interface Automation {
   hashtag_preferences: string[];
   approval_required: boolean;
   start_date?: string | null;
+  end_date?: string | null;
   next_execution_at?: string | null;
   last_executed_at?: string | null;
   created_at: string;
@@ -173,7 +179,13 @@ export interface ScheduledPost {
   hashtags: string[];
   call_to_action?: string | null;
   media_urls: string[];
-  scheduled_time: string;
+  image_metadata?: Record<string, unknown> | null;
+  timezone?: string | null;
+  occurrence_key?: string | null;
+  retry_count?: number;
+  next_retry_at?: string | null;
+  scheduled_time: string | null;
+  scheduled_at?: string | null;
   publish_mode?: "auto" | "manual";
   publication_method?: "automated" | "manual" | null;
   manual_published_by?: string | null;
@@ -267,5 +279,86 @@ export interface LinkedInStatusResponse {
   auth_mode: string;
   status_label?: string;
   status_message?: string | null;
+}
+
+export interface MediaAsset {
+  id: string;
+  strategy_id?: string | null;
+  post_id?: string | null;
+  brand_name?: string | null;
+  filename: string;
+  public_url?: string | null;
+  preview_url: string;
+  public_https_url?: string | null;
+  mime_type: string;
+  width?: number | null;
+  height?: number | null;
+  platform_target?: string | null;
+  provider: string;
+  prompt?: string | null;
+  created_at: string;
+}
+
+export interface MediaProviderStatus {
+  configured: boolean;
+  provider: string;
+  model?: string | null;
+  public_media_https_configured: boolean;
+  text_model_note: string;
+}
+
+export interface MediaGenerateResponse {
+  status: "generated" | "unavailable" | "error" | string;
+  provider: string;
+  asset?: MediaAsset | null;
+  preview_url?: string | null;
+  public_https_url?: string | null;
+  dimensions: {
+    width: number;
+    height: number;
+    aspect_ratio: string;
+    format: string;
+  };
+  prompt: string;
+  visual_style: string;
+  message: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  intent?: string | null;
+  structured_payload?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  strategy_id?: string | null;
+  brand_name?: string | null;
+  context_json?: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatSessionDetail extends ChatSession {
+  messages: ChatMessage[];
+}
+
+export interface ChatTimings {
+  intent?: string;
+  backend_ms?: number;
+  ai_ms?: number;
+  first_token_ms?: number | null;
+}
+
+export interface ChatTurnResponse {
+  session: ChatSession;
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  timings?: ChatTimings | null;
 }
 

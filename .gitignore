@@ -68,6 +68,7 @@ logs/
 tmp/
 temp/
 *.tmp
+uploads/
 
 # Node / Next.js dependencies and build outputs
 node_modules/

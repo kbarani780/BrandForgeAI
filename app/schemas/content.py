@@ -17,7 +17,9 @@ class ScheduledPostBase(BaseModel):
     hashtags: List[str] = Field(default_factory=list, description="Associated hashtags.")
     call_to_action: Optional[str] = Field(default=None, max_length=255, description="CTA text.")
     media_urls: List[str] = Field(default_factory=list, description="Media URLs / asset links.")
-    scheduled_time: datetime = Field(..., description="Target posting date and time.")
+    image_metadata: Optional[Dict[str, Any]] = Field(default=None, description="Image dimensions, format, visual style, and provider metadata.")
+    timezone: Optional[str] = Field(default=None, max_length=100, description="User timezone used for scheduling.")
+    scheduled_time: Optional[datetime] = Field(default=None, description="Target posting date and time (null for unscheduled drafts).")
     publish_mode: str = Field(default="auto", description="auto (automated dispatch) or manual (reminder / copy & post)")
 
 
@@ -37,6 +39,8 @@ class ScheduledPostUpdate(BaseModel):
     hashtags: Optional[List[str]] = None
     call_to_action: Optional[str] = None
     media_urls: Optional[List[str]] = None
+    image_metadata: Optional[Dict[str, Any]] = None
+    timezone: Optional[str] = None
     scheduled_time: Optional[datetime] = None
     publish_mode: Optional[str] = None
     social_account_id: Optional[uuid.UUID] = None
@@ -83,6 +87,9 @@ class ScheduledPostResponse(ScheduledPostBase):
     manual_notes: Optional[str] = None
     platform_post_id: Optional[str] = None
     platform_post_url: Optional[str] = None
+    occurrence_key: Optional[str] = None
+    retry_count: int = 0
+    next_retry_at: Optional[datetime] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime

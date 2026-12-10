@@ -10,12 +10,20 @@ import {
   BrandStrategyResponse,
   BrandStrategyStats,
   BrandStrategySummary,
+  ChatMessage,
+  ChatSession,
+  ChatSessionDetail,
+  ChatTimings,
+  ChatTurnResponse,
   ContentStats,
   DeleteStrategyResponse,
   FacebookOAuthPendingPagesResponse,
   LinkedInStatusResponse,
   ManualPrepResponse,
   ManualPublishPayload,
+  MediaAsset,
+  MediaGenerateResponse,
+  MediaProviderStatus,
   ScheduledPost,
   SocialAccount,
   StrategyFilterParams,
@@ -517,6 +525,357 @@ export async function cancelFacebookOAuthSession(
 export async function getLinkedInStatus(): Promise<LinkedInStatusResponse> {
   return apiFetch<LinkedInStatusResponse>('/api/v1/integrations/linkedin/status', {
     method: 'GET',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Recurring Automations Creation
+// ---------------------------------------------------------------------------
+
+export async function createAutomation(payload: {
+  strategy_id?: string | null;
+  social_account_id?: string | null;
+  brand_name: string;
+  name: string;
+  platform: string;
+  platforms?: string[];
+  description?: string;
+  frequency: string;
+  preferred_days?: string[];
+  preferred_time: string;
+  timezone: string;
+  posts_per_day?: number;
+  publish_mode?: string;
+  content_type?: string;
+  brand_voice?: string;
+  target_audience: string;
+  hashtag_preferences?: string[];
+  approval_required?: boolean;
+  start_date?: string | null;
+  end_date?: string | null;
+}): Promise<Automation> {
+  return apiFetch<Automation>('/api/v1/automations', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Media & Content Library API Client
+// ---------------------------------------------------------------------------
+
+export function resolveMediaPreviewUrl(url?: string | null): string {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+    return url;
+  }
+  return `${API_BASE_URL}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+export async function getMediaProviderStatus(): Promise<MediaProviderStatus> {
+  return apiFetch<MediaProviderStatus>('/api/v1/media/status', { method: 'GET' });
+}
+
+export async function listMediaAssets(params?: {
+  brand_name?: string;
+  platform_target?: string;
+}): Promise<MediaAsset[]> {
+  const query = new URLSearchParams();
+  if (params?.brand_name) query.set('brand_name', params.brand_name);
+  if (params?.platform_target) query.set('platform_target', params.platform_target);
+  const qs = query.toString();
+  return apiFetch<MediaAsset[]>(`/api/v1/media${qs ? `?${qs}` : ''}`, { method: 'GET' });
+}
+
+export async function uploadMediaAsset(payload: {
+  filename: string;
+  mime_type: string;
+  data_base64?: string;
+  external_url?: string;
+  brand_name?: string;
+  platform_target?: string;
+  strategy_id?: string;
+  post_id?: string;
+}): Promise<MediaAsset> {
+  return apiFetch<MediaAsset>('/api/v1/media/upload', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateMediaAsset(payload: {
+  brand_name: string;
+  platform: string;
+  topic: string;
+  brand_voice?: string;
+  visual_style?: string;
+  strategy_id?: string;
+  post_id?: string;
+}): Promise<MediaGenerateResponse> {
+  return apiFetch<MediaGenerateResponse>('/api/v1/media/generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function attachMediaToPost(assetId: string, postId: string): Promise<MediaAsset> {
+  return apiFetch<MediaAsset>(`/api/v1/media/${assetId}/attach/${postId}`, {
+    method: 'POST',
+  });
+}
+
+export async function deleteMediaAsset(assetId: string): Promise<{ message: string; id: string }> {
+  return apiFetch<{ message: string; id: string }>(`/api/v1/media/${assetId}`, {
+    method: 'DELETE',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Conversational Chat-First Workspace API Client
+// ---------------------------------------------------------------------------
+
+export async function listChatSessions(): Promise<ChatSession[]> {
+  return apiFetch<ChatSession[]>('/api/v1/chat/sessions', { method: 'GET' });
+}
+
+export async function createChatSession(payload?: {
+  title?: string;
+  strategy_id?: string | null;
+  brand_name?: string | null;
+  timezone?: string;
+}): Promise<ChatSessionDetail> {
+  return apiFetch<ChatSessionDetail>('/api/v1/chat/sessions', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function getChatSession(
+  sessionId: string,
+  limit = 60
+): Promise<ChatSessionDetail> {
+  return apiFetch<ChatSessionDetail>(`/api/v1/chat/sessions/${sessionId}?limit=${limit}`, {
+    method: 'GET',
+  });
+}
+
+export async function setSessionBrand(
+  sessionId: string,
+  payload: { strategy_id?: string | null; timezone?: string }
+): Promise<ChatSession> {
+  return apiFetch<ChatSession>(`/api/v1/chat/sessions/${sessionId}/brand`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteChatSession(sessionId: string): Promise<{ message: string; id: string }> {
+  return apiFetch<{ message: string; id: string }>(`/api/v1/chat/sessions/${sessionId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function sendChatMessage(payload: {
+  session_id?: string | null;
+  strategy_id?: string | null;
+  message: string;
+  platforms?: string[];
+  attachment_asset_id?: string | null;
+}): Promise<ChatTurnResponse> {
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const res = await apiFetch<ChatTurnResponse>('/api/v1/chat/message', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const frontendMs = Math.round(
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+  );
+  console.info('[BrandForge Chat] Request timing:', {
+    frontend_ms: frontendMs,
+    backend_ms: res.timings?.backend_ms,
+    ai_ms: res.timings?.ai_ms,
+    intent: res.timings?.intent,
+  });
+  return res;
+}
+
+export interface StreamChatCallbacks {
+  onUserMessage?: (session: ChatSession, userMessage: ChatMessage) => void;
+  onStatus?: (label: string) => void;
+  onDelta?: (deltaText: string, accumulatedText: string) => void;
+  timeoutMs?: number;
+}
+
+export async function streamChatMessage(
+  payload: {
+    session_id?: string | null;
+    strategy_id?: string | null;
+    message: string;
+    platforms?: string[];
+    attachment_asset_id?: string | null;
+  },
+  callbacks?: StreamChatCallbacks
+): Promise<ChatTurnResponse> {
+  const timeoutMs = callbacks?.timeoutMs ?? 90_000;
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let firstTokenAt: number | null = null;
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}/api/v1/chat/message/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new ApiError(
+          `Request timed out after ${Math.round(timeoutMs / 1000)}s. Please try again.`,
+          408
+        );
+      }
+      const message =
+        err instanceof Error && err.message
+          ? `Unable to connect to BrandForge AI backend (${err.message}).`
+          : `Network error connecting to ${API_BASE_URL}.`;
+      throw new ApiError(message, 0);
+    }
+
+    if (!response.ok) {
+      let errorData: unknown = null;
+      try {
+        errorData = await response.json();
+      } catch {
+        // ignore non-JSON error
+      }
+      throw new ApiError(parseErrorMessage(response.status, errorData), response.status, errorData);
+    }
+
+    if (!response.body) {
+      return sendChatMessage(payload);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let finalTurn: ChatTurnResponse | null = null;
+
+    const processBlock = (rawBlock: string) => {
+      const lines = rawBlock.split(/\r?\n/);
+      let eventType = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+
+      if (eventType === 'user_message') {
+        callbacks?.onUserMessage?.(
+          parsed.session as ChatSession,
+          parsed.user_message as ChatMessage
+        );
+      } else if (eventType === 'status') {
+        callbacks?.onStatus?.(String(parsed.label || 'Thinking...'));
+      } else if (eventType === 'delta') {
+        const chunk = String(parsed.text || '');
+        if (chunk) {
+          if (firstTokenAt === null) {
+            firstTokenAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          }
+          accumulated += chunk;
+          callbacks?.onDelta?.(chunk, accumulated);
+        }
+      } else if (eventType === 'done') {
+        finalTurn = {
+          session: parsed.session as ChatSession,
+          user_message: parsed.user_message as ChatMessage,
+          assistant_message: parsed.assistant_message as ChatMessage,
+          timings: (parsed.timings as ChatTimings | null) ?? null,
+        };
+      } else if (eventType === 'error') {
+        throw new ApiError(String(parsed.detail || 'Chat streaming error.'), 502);
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        if (part.trim()) {
+          processBlock(part);
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+
+    if (!finalTurn) {
+      throw new ApiError('Stream ended before completing the response.', 502);
+    }
+
+    const finishedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const frontendMs = Math.round(finishedAt - startedAt);
+    const frontendFirstTokenMs =
+      firstTokenAt !== null ? Math.round(firstTokenAt - startedAt) : frontendMs;
+
+    const resolvedTurn: ChatTurnResponse = finalTurn;
+    console.info('[BrandForge Chat] Stream timing:', {
+      frontend_ms: frontendMs,
+      frontend_first_token_ms: frontendFirstTokenMs,
+      backend_ms: resolvedTurn.timings?.backend_ms,
+      ai_ms: resolvedTurn.timings?.ai_ms,
+      ai_first_token_ms: resolvedTurn.timings?.first_token_ms,
+      intent: resolvedTurn.timings?.intent,
+    });
+
+    return resolvedTurn;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
+export async function confirmChatAction(payload: {
+  session_id: string;
+  confirmation_id?: string | null;
+  confirm: boolean;
+}): Promise<ChatMessage> {
+  return apiFetch<ChatMessage>('/api/v1/chat/confirm', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function editPostInChat(payload: {
+  session_id: string;
+  post_id: string;
+  headline?: string;
+  content?: string;
+  hashtags?: string[];
+  call_to_action?: string;
+  scheduled_time?: string;
+}): Promise<ChatMessage> {
+  return apiFetch<ChatMessage>('/api/v1/chat/edit-post', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

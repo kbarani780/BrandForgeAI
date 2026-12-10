@@ -22,19 +22,19 @@ export const metadata: Metadata = {
 
 export default function PrivacyPolicyPage() {
   return (
-    <div className="min-h-screen flex flex-col bg-[#080c14] text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[#f8fafc] text-slate-900 dark:bg-[#080c14] dark:text-slate-100">
       {/* Public Header */}
-      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#080c14]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 dark:border-slate-800/80 dark:bg-[#080c14]/90 backdrop-blur-md">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <Link href="/" className="flex items-center gap-3 shrink-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-500 to-accent-purple flex items-center justify-center shadow-lg shadow-brand-500/20">
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <div>
-              <span className="font-bold text-sm sm:text-base tracking-tight text-white block leading-tight">
+              <span className="font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white block leading-tight">
                 BrandForge AI
               </span>
-              <span className="text-[10px] text-slate-400 font-medium block">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium block">
                 Automation Suite
               </span>
             </div>
@@ -43,13 +43,13 @@ export default function PrivacyPolicyPage() {
           <div className="flex items-center gap-3">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-800 hover:border-slate-700 bg-slate-900/70 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 dark:border-slate-800 dark:hover:border-slate-700 dark:bg-slate-900/70 text-xs font-medium dark:text-slate-300 dark:hover:text-white transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
             </Link>
             <Link
-              href="/dashboard"
+              href="/chat"
               className="px-4 py-2 rounded-xl bg-gradient-to-r from-brand-600 to-accent-purple hover:from-brand-500 hover:to-accent-purple/90 text-xs font-semibold text-white shadow-md shadow-brand-500/20 transition-all"
             >
               Open Workspace

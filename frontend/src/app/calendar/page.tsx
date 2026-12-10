@@ -54,7 +54,8 @@ type ViewMode = "month" | "week" | "list";
 
 const IST_TIMEZONE = "Asia/Kolkata";
 
-function formatISTDateTime(utcIsoString: string | Date): string {
+function formatISTDateTime(utcIsoString: string | Date | null | undefined): string {
+  if (!utcIsoString) return "Not scheduled";
   const d = typeof utcIsoString === "string" ? new Date(utcIsoString) : utcIsoString;
   return d.toLocaleString("en-IN", {
     timeZone: IST_TIMEZONE,
@@ -67,7 +68,8 @@ function formatISTDateTime(utcIsoString: string | Date): string {
   });
 }
 
-function formatISTTime(utcIsoString: string | Date): string {
+function formatISTTime(utcIsoString: string | Date | null | undefined): string {
+  if (!utcIsoString) return "Draft";
   const d = typeof utcIsoString === "string" ? new Date(utcIsoString) : utcIsoString;
   return d.toLocaleTimeString("en-IN", {
     timeZone: IST_TIMEZONE,
@@ -77,7 +79,8 @@ function formatISTTime(utcIsoString: string | Date): string {
   });
 }
 
-function getISTDateKey(utcIsoString: string | Date): string {
+function getISTDateKey(utcIsoString: string | Date | null | undefined): string {
+  if (!utcIsoString) return "";
   const d = typeof utcIsoString === "string" ? new Date(utcIsoString) : utcIsoString;
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: IST_TIMEZONE,
@@ -89,7 +92,8 @@ function getISTDateKey(utcIsoString: string | Date): string {
   return `${map.year}-${map.month}-${map.day}`;
 }
 
-function toISTInputDatetime(utcIsoString: string | Date): string {
+function toISTInputDatetime(utcIsoString: string | Date | null | undefined): string {
+  if (!utcIsoString) return "";
   const d = typeof utcIsoString === "string" ? new Date(utcIsoString) : utcIsoString;
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: IST_TIMEZONE,
@@ -620,7 +624,8 @@ export default function CalendarPage() {
   const postsByDate = useMemo(() => {
     const map = new Map<string, ScheduledPost[]>();
     for (const post of posts) {
-      const key = getISTDateKey(post.scheduled_time);
+      const key = getISTDateKey(post.scheduled_time || post.created_at);
+      if (!key) continue;
       const list = map.get(key) || [];
       list.push(post);
       map.set(key, list);

@@ -171,16 +171,16 @@ export default function DashboardPage() {
 
       <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-8">
         {/* Welcome Hero / Banner */}
-        <div className="p-5 sm:p-8 rounded-3xl bg-gradient-to-r from-surface-100 via-surface-100/90 to-brand-950/30 border border-slate-800/80 relative overflow-hidden shadow-sm">
+        <div className="p-5 sm:p-8 rounded-3xl bg-gradient-to-r from-white via-indigo-50/40 to-purple-50/60 border border-slate-200 dark:from-surface-100 dark:via-surface-100/90 dark:to-brand-950/30 dark:border-slate-800/80 relative overflow-hidden shadow-sm">
           <div className="relative z-10 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-500/10 border border-brand-500/20 text-brand-400 text-xs font-semibold mb-4">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-50 border border-brand-200 text-brand-700 dark:bg-brand-500/10 dark:border-brand-500/20 dark:text-brand-400 text-xs font-semibold mb-4">
               <Sparkles className="w-3.5 h-3.5" />
               AI-Powered Automation Suite
             </div>
-            <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-tight">
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
               Your Brand. Powered by AI. Automated for Growth.
             </h2>
-            <p className="mt-2.5 text-slate-400 text-sm leading-relaxed">
+            <p className="mt-2.5 text-slate-600 dark:text-slate-400 text-sm leading-relaxed">
               Synthesize market intelligence, core positioning, multi-platform content creation,
               and autonomous growth workflows in minutes, audited by an independent executive reviewer.
             </p>
@@ -194,16 +194,16 @@ export default function DashboardPage() {
               </Link>
               <Link
                 href="/strategies"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 hover:text-slate-900 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-800 dark:text-slate-300 dark:hover:text-white text-xs font-medium transition-colors"
               >
                 Browse History
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
               <Link
                 href="/automations"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-all"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 dark:border-emerald-500/30 dark:text-emerald-300 text-xs font-semibold transition-all"
               >
-                <Zap className="w-4 h-4 text-emerald-400" />
+                <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 Automation Center
               </Link>
             </div>
@@ -385,10 +385,12 @@ export default function DashboardPage() {
                       </span>
                       <span className="text-[11px] text-slate-400 flex items-center gap-1 font-mono">
                         <Clock className="w-3 h-3 text-brand-400" />
-                        {new Date(post.scheduled_time).toLocaleDateString([], {
-                          month: "short",
-                          day: "numeric",
-                        })}
+                        {post.scheduled_time
+                          ? new Date(post.scheduled_time).toLocaleDateString([], {
+                              month: "short",
+                              day: "numeric",
+                            })
+                          : "Draft"}
                       </span>
                     </div>
                     <p className="text-xs text-slate-200 line-clamp-2 font-medium">

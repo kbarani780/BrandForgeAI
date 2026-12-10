@@ -10,7 +10,19 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        background: "#080c14",
+        background: "var(--bf-bg)",
+        bf: {
+          bg: "var(--bf-bg)",
+          surface: "var(--bf-surface)",
+          subtle: "var(--bf-surface-subtle)",
+          elevated: "var(--bf-surface-elevated)",
+          input: "var(--bf-input)",
+          border: "var(--bf-border)",
+          "border-strong": "var(--bf-border-strong)",
+          text: "var(--bf-text)",
+          secondary: "var(--bf-text-secondary)",
+          muted: "var(--bf-text-muted)",
+        },
         surface: {
           50: "#0f172a",
           100: "#131c31",
@@ -20,10 +32,14 @@ const config: Config = {
         brand: {
           50: "#eef2ff",
           100: "#e0e7ff",
+          200: "#c7d2fe",
+          300: "#a5b4fc",
           400: "#818cf8",
           500: "#6366f1",
           600: "#4f46e5",
           700: "#4338ca",
+          800: "#3730a3",
+          900: "#312e81",
         },
         accent: {
           purple: "#a855f7",
@@ -41,4 +57,3 @@ const config: Config = {
 };
 
 export default config;
-

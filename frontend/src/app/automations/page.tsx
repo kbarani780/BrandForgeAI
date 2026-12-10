@@ -28,16 +28,21 @@ import {
 } from "lucide-react";
 import { Header } from "@/components/Header";
 import {
+  createAutomation,
   deleteAutomation,
   getAutomationExecutions,
   getAutomationStats,
   getLinkedInStatus,
   listAutomations,
+  listBrandStrategies,
   runAutomationNow,
   toggleAutomation,
   updateAutomation,
 } from "@/lib/api";
-import { Automation, AutomationExecution, AutomationStats } from "@/types";
+import { Automation, AutomationExecution, AutomationStats, BrandStrategySummary } from "@/types";
+
+const SCHEDULE_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SCHEDULE_TIMEZONES = ["Asia/Kolkata", "UTC", "America/New_York", "America/Los_Angeles", "Europe/London"];
 
 function AutomationsContent() {
   const searchParams = useSearchParams();
@@ -66,6 +71,44 @@ function AutomationsContent() {
   // Edit modal
   const [editingAutomation, setEditingAutomation] = useState<Automation | null>(null);
   const [editSaving, setEditSaving] = useState(false);
+
+  // Create recurring automation modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [strategies, setStrategies] = useState<BrandStrategySummary[]>([]);
+  const [createSaving, setCreateSaving] = useState(false);
+  const [newForm, setNewForm] = useState({
+    strategy_id: "",
+    brand_name: "",
+    name: "",
+    platforms: ["instagram"] as string[],
+    frequency: "daily",
+    preferred_days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as string[],
+    preferred_time: "09:00",
+    timezone: "Asia/Kolkata",
+    posts_per_day: 1,
+    content_type: "Brand Storytelling",
+    brand_voice: "Professional & Engaging",
+    target_audience: "Primary Brand Audience",
+    publish_mode: "manual",
+    approval_required: true,
+    start_date: "",
+    end_date: "",
+  });
+
+  useEffect(() => {
+    listBrandStrategies(0, 30)
+      .then((list) => {
+        setStrategies(list);
+        if (list[0]) {
+          setNewForm((prev) => ({
+            ...prev,
+            strategy_id: prev.strategy_id || list[0].strategy_id,
+            brand_name: prev.brand_name || list[0].brand_name,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // History modal
   const [historyAutomation, setHistoryAutomation] = useState<Automation | null>(null);
@@ -166,6 +209,47 @@ function AutomationsContent() {
       setError(err instanceof Error ? err.message : "Failed to update automation.");
     } finally {
       setEditSaving(false);
+    }
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newForm.platforms.length === 0) {
+      setError("Select at least one platform for the recurring workflow.");
+      return;
+    }
+    setCreateSaving(true);
+    setError(null);
+    try {
+      const created = await createAutomation({
+        strategy_id: newForm.strategy_id || null,
+        brand_name: newForm.brand_name || "BrandForge AI",
+        name: newForm.name || `${newForm.brand_name || "Brand"} ${newForm.frequency} Workflow`,
+        platform: newForm.platforms[0],
+        platforms: newForm.platforms,
+        frequency: newForm.frequency,
+        preferred_days: newForm.preferred_days,
+        preferred_time: newForm.preferred_time,
+        timezone: newForm.timezone,
+        posts_per_day: newForm.posts_per_day,
+        content_type: newForm.content_type,
+        brand_voice: newForm.brand_voice,
+        target_audience: newForm.target_audience,
+        publish_mode: newForm.publish_mode,
+        approval_required: newForm.approval_required,
+        start_date: newForm.start_date ? new Date(newForm.start_date).toISOString() : null,
+        end_date: newForm.end_date ? new Date(newForm.end_date).toISOString() : null,
+      });
+      setAutomations((prev) => [created, ...prev]);
+      setShowCreateModal(false);
+      setNotification(`Created recurring automation "${created.name}".`);
+      setTimeout(() => setNotification(null), 4000);
+      const newStats = await getAutomationStats();
+      setStats(newStats);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to create recurring automation.");
+    } finally {
+      setCreateSaving(false);
     }
   };
 
@@ -345,7 +429,15 @@ function AutomationsContent() {
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-brand-600 to-accent-purple text-xs font-semibold text-white shadow-md"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              New Recurring Schedule
+            </button>
             <Link
               href="/calendar"
               className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 border border-slate-800 transition-colors"
@@ -602,9 +694,11 @@ function AutomationsContent() {
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
                   >
                     <option value="daily">Daily</option>
+                    <option value="weekdays">Weekdays (Mon-Fri)</option>
                     <option value="weekly">Weekly</option>
                     <option value="bi-weekly">Bi-Weekly</option>
                     <option value="monthly">Monthly</option>
+                    <option value="custom">Custom Days</option>
                   </select>
                 </div>
 
@@ -613,13 +707,67 @@ function AutomationsContent() {
                     Posting Time (HH:MM)
                   </label>
                   <input
-                    type="text"
+                    type="time"
                     value={editingAutomation.preferred_time}
                     onChange={(e) =>
                       setEditingAutomation({ ...editingAutomation, preferred_time: e.target.value })
                     }
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    Timezone
+                  </label>
+                  <select
+                    value={editingAutomation.timezone}
+                    onChange={(e) =>
+                      setEditingAutomation({ ...editingAutomation, timezone: e.target.value })
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                  >
+                    {SCHEDULE_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    Posts / Day
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={editingAutomation.posts_per_day ?? 1}
+                    onChange={(e) =>
+                      setEditingAutomation({
+                        ...editingAutomation,
+                        posts_per_day: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    Publish Mode
+                  </label>
+                  <select
+                    value={editingAutomation.publish_mode || "manual"}
+                    onChange={(e) =>
+                      setEditingAutomation({ ...editingAutomation, publish_mode: e.target.value })
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                  >
+                    <option value="manual">Manual Approval / Copy & Post</option>
+                    <option value="auto">Auto (Connected Eligible Only)</option>
+                  </select>
                 </div>
               </div>
 
@@ -683,6 +831,261 @@ function AutomationsContent() {
                   className="px-5 py-2 rounded-xl bg-gradient-to-r from-brand-600 to-accent-purple text-xs font-semibold text-white shadow-md hover:from-brand-500 disabled:opacity-50"
                 >
                   {editSaving ? "Saving..." : "Save Settings"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create Recurring Schedule Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0d1322] border border-slate-800 rounded-3xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-white">Create Recurring Content Schedule</h3>
+                <p className="text-xs text-slate-400">
+                  Configure platform(s), frequency, timezone, posts per day, and approval safeguards
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSubmit} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Brand Strategy</label>
+                  <select
+                    value={newForm.strategy_id}
+                    onChange={(e) => {
+                      const chosen = strategies.find((s) => s.strategy_id === e.target.value);
+                      setNewForm({
+                        ...newForm,
+                        strategy_id: e.target.value,
+                        brand_name: chosen?.brand_name || newForm.brand_name,
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="">Custom Brand Name</option>
+                    {strategies.map((s) => (
+                      <option key={s.strategy_id} value={s.strategy_id}>
+                        {s.brand_name} ({s.industry})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Workflow Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={newForm.name}
+                    onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
+                    placeholder="e.g. Daily Instagram Brand Engine"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-medium text-slate-300 block mb-1.5">Target Platforms</label>
+                <div className="flex flex-wrap gap-2">
+                  {["instagram", "facebook", "linkedin"].map((plat) => {
+                    const checked = newForm.platforms.includes(plat);
+                    return (
+                      <button
+                        key={plat}
+                        type="button"
+                        onClick={() => {
+                          const next = checked
+                            ? newForm.platforms.filter((p) => p !== plat)
+                            : [...newForm.platforms, plat];
+                          setNewForm({ ...newForm, platforms: next });
+                        }}
+                        className={`px-3 py-1.5 rounded-lg border font-semibold capitalize ${
+                          checked
+                            ? "bg-brand-600/20 border-brand-500 text-brand-300"
+                            : "bg-slate-900 border-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {plat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Frequency</label>
+                  <select
+                    value={newForm.frequency}
+                    onChange={(e) => setNewForm({ ...newForm, frequency: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="daily">Daily</option>
+                    <option value="weekdays">Weekdays</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="bi-weekly">Bi-Weekly</option>
+                    <option value="monthly">Monthly</option>
+                    <option value="custom">Custom Days</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Preferred Time</label>
+                  <input
+                    type="time"
+                    value={newForm.preferred_time}
+                    onChange={(e) => setNewForm({ ...newForm, preferred_time: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Timezone</label>
+                  <select
+                    value={newForm.timezone}
+                    onChange={(e) => setNewForm({ ...newForm, timezone: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  >
+                    {SCHEDULE_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Posts / Day</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={newForm.posts_per_day}
+                    onChange={(e) =>
+                      setNewForm({ ...newForm, posts_per_day: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })
+                    }
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+
+              {(newForm.frequency === "weekly" || newForm.frequency === "custom" || newForm.frequency === "bi-weekly") && (
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1.5">Selected Weekdays</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SCHEDULE_DAYS.map((day) => {
+                      const active = newForm.preferred_days.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? newForm.preferred_days.filter((d) => d !== day)
+                              : [...newForm.preferred_days, day];
+                            setNewForm({ ...newForm, preferred_days: next });
+                          }}
+                          className={`px-2.5 py-1 rounded-md border text-[11px] ${
+                            active
+                              ? "bg-brand-600/20 border-brand-500 text-brand-300"
+                              : "bg-slate-900 border-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {day.slice(0, 3)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Start Date</label>
+                  <input
+                    type="datetime-local"
+                    value={newForm.start_date}
+                    onChange={(e) => setNewForm({ ...newForm, start_date: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Optional End Date</label>
+                  <input
+                    type="datetime-local"
+                    value={newForm.end_date}
+                    onChange={(e) => setNewForm({ ...newForm, end_date: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Content Category</label>
+                  <input
+                    type="text"
+                    value={newForm.content_type}
+                    onChange={(e) => setNewForm({ ...newForm, content_type: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Brand Tone</label>
+                  <input
+                    type="text"
+                    value={newForm.brand_voice}
+                    onChange={(e) => setNewForm({ ...newForm, brand_voice: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label className="font-medium text-slate-300 block mb-1">Publishing Mode</label>
+                  <select
+                    value={newForm.publish_mode}
+                    onChange={(e) => setNewForm({ ...newForm, publish_mode: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="manual">Manual Mode (Copy & Post / Reminder)</option>
+                    <option value="auto">Automatic (Connected Eligible Accounts Only)</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2 pt-4 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={newForm.approval_required}
+                    onChange={(e) => setNewForm({ ...newForm, approval_required: e.target.checked })}
+                    className="rounded border-slate-800 bg-slate-900 text-brand-500"
+                  />
+                  <span>Require human editorial approval before queuing</span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t border-slate-800 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createSaving}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-brand-600 to-accent-purple text-white font-semibold disabled:opacity-50"
+                >
+                  {createSaving ? "Creating..." : "Create Recurring Workflow"}
                 </button>
               </div>
             </form>

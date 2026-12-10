@@ -61,10 +61,11 @@ def get_content_stats(db: Session = Depends(get_db)) -> ContentStatsResponse:
     pending_approvals = (
         db.scalar(
             select(func.count(ScheduledPost.id)).where(
+                ScheduledPost.status != ContentStatus.DRAFT.value,
                 or_(
                     ScheduledPost.status == ContentStatus.PENDING_APPROVAL.value,
                     ScheduledPost.approval_status == ApprovalStatus.PENDING.value,
-                )
+                ),
             )
         )
         or 0
@@ -127,6 +128,8 @@ def list_posts(
     platform: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None),
     approval_status: Optional[str] = Query(default=None),
+    brand_name: Optional[str] = Query(default=None),
+    automation_id: Optional[str] = Query(default=None),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -139,8 +142,18 @@ def list_posts(
         stmt = stmt.where(func.lower(ScheduledPost.status) == status.lower().strip())
     if approval_status:
         stmt = stmt.where(func.lower(ScheduledPost.approval_status) == approval_status.lower().strip())
+    if brand_name:
+        stmt = stmt.where(func.lower(ScheduledPost.brand_name) == brand_name.lower().strip())
+    if automation_id:
+        try:
+            stmt = stmt.where(ScheduledPost.automation_id == uuid.UUID(automation_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid automation_id format.")
 
-    stmt = stmt.order_by(ScheduledPost.scheduled_time.asc()).offset(skip).limit(limit)
+    stmt = stmt.order_by(
+        ScheduledPost.scheduled_time.asc().nulls_last(),
+        ScheduledPost.created_at.desc(),
+    ).offset(skip).limit(limit)
     posts = db.execute(stmt).scalars().all()
     return [ScheduledPostResponse.model_validate(p) for p in posts]
 
@@ -165,7 +178,17 @@ def create_post(
     if payload.social_account_id is not None and not db.get(SocialAccount, payload.social_account_id):
         raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
 
-    utc_scheduled = to_utc(payload.scheduled_time)
+    if payload.status == ContentStatus.SCHEDULED.value and payload.scheduled_time is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="scheduled_time is required when creating a scheduled post.",
+        )
+
+    utc_scheduled = (
+        to_utc(payload.scheduled_time, payload.timezone or "Asia/Kolkata")
+        if payload.scheduled_time is not None
+        else None
+    )
     normalized_platform = payload.platform.lower().strip()
     effective_publish_mode = (
         "manual"
@@ -181,6 +204,8 @@ def create_post(
         hashtags=payload.hashtags,
         call_to_action=payload.call_to_action,
         media_urls=payload.media_urls,
+        image_metadata=payload.image_metadata,
+        timezone=payload.timezone,
         scheduled_time=utc_scheduled,
         publish_mode=effective_publish_mode,
         automation_id=payload.automation_id,
