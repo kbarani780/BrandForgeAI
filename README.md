@@ -40,7 +40,7 @@ Each agent output is parsed and strictly validated into Pydantic v2 schemas befo
 
 * **Backend**: Python 3.12, FastAPI, SQLAlchemy 2.0 (`psycopg` v3), Alembic, Pydantic v2, APScheduler, ReportLab (PDF), Cryptography (Fernet AES-128-CBC + HMAC-SHA256), `httpx`.
 * **Frontend**: Next.js 14 (App Router), React, TypeScript, Tailwind CSS, Lucide React.
-* **AI Inference**: NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`), OpenRouter fallback.
+* **AI Inference**: NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`).
 * **Database**: PostgreSQL 16 Alpine (containerized runtime) and SQLite (unit/integration testing).
 * **Containerization**: Docker, Docker Compose, non-root runtime containers (`brandforge` UID 1001, `nextjs` UID 1001).
 
@@ -50,7 +50,7 @@ Each agent output is parsed and strictly validated into Pydantic v2 schemas befo
 
 1. **Docker Desktop for Windows** (with WSL 2 backend enabled) and Docker Compose v2.20+.
 2. **PowerShell 5.1+** or Windows Terminal.
-3. **NVIDIA NIM API Key** (or OpenRouter API Key) for live AI strategy generation.
+3. **NVIDIA NIM API Key** for live AI strategy generation.
 4. *(Optional, for running local tests/builds outside Docker)*: **Python 3.12** (`.venv`) and **Node.js 20 LTS** + npm.
 
 ---

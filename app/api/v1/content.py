@@ -9,6 +9,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
@@ -19,6 +20,8 @@ from app.database.models import ScheduledPost, SocialAccount
 from app.schemas.content import (
     ContentStatsResponse,
     PostApproveRequest,
+    PostImproveRequest,
+    PostImproveResponse,
     PostManualPublishRequest,
     PostRejectRequest,
     PostScheduleRequest,
@@ -26,12 +29,19 @@ from app.schemas.content import (
     ScheduledPostResponse,
     ScheduledPostUpdate,
 )
+from app.services.content_generator import improve_post_content
 from app.services.content_lifecycle import (
     ApprovalStatus,
     ContentStatus,
     InvalidStateTransitionError,
     transition_post,
     validate_transition,
+)
+from app.services.image_generator import (
+    build_pending_image_metadata,
+    get_image_provider_status,
+    is_image_auto_generate_enabled,
+    schedule_post_image_generation,
 )
 from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.manager import publishing_manager
@@ -184,11 +194,26 @@ def create_post(
             detail="scheduled_time is required when creating a scheduled post.",
         )
 
+    if payload.timezone:
+        try:
+            ZoneInfo(payload.timezone)
+        except (ZoneInfoNotFoundError, KeyError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid timezone '{payload.timezone}'. Use a valid IANA timezone such as 'Asia/Kolkata'.",
+            )
+
     utc_scheduled = (
         to_utc(payload.scheduled_time, payload.timezone or "Asia/Kolkata")
         if payload.scheduled_time is not None
         else None
     )
+    if target_status == ContentStatus.SCHEDULED.value and utc_scheduled is not None:
+        if utc_scheduled < datetime.now(timezone.utc) - timedelta(minutes=2):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Scheduled time must be in the future.",
+            )
     normalized_platform = payload.platform.lower().strip()
     effective_publish_mode = (
         "manual"
@@ -217,6 +242,26 @@ def create_post(
     db.add(post)
     db.commit()
     db.refresh(post)
+
+    # Auto-generate image in background if eligible and not explicitly disabled
+    img_status = get_image_provider_status()
+    should_auto = (
+        payload.generate_image is True
+        or (payload.generate_image is None and is_image_auto_generate_enabled())
+    )
+    if (
+        should_auto
+        and img_status["configured"]
+        and not post.media_urls
+        and post.status != ContentStatus.PUBLISHED.value
+    ):
+        job_id = str(uuid.uuid4())
+        post.image_metadata = build_pending_image_metadata(post=post, job_id=job_id)
+        db.add(post)
+        db.commit()
+        db.refresh(post)
+        schedule_post_image_generation(post.id, job_id=job_id)
+
     return ScheduledPostResponse.model_validate(post)
 
 
@@ -265,6 +310,11 @@ def update_post(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot edit content or status of an already published post.",
         )
+    if post.status == ContentStatus.PUBLISHING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Post is currently being published. Wait for publishing to finish before editing.",
+        )
 
     update_data = payload.model_dump(exclude_unset=True)
 
@@ -272,17 +322,37 @@ def update_post(
         if not db.get(SocialAccount, update_data["social_account_id"]):
             raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
 
-    # Validate status transition if requested
+    if "timezone" in update_data and update_data["timezone"]:
+        try:
+            ZoneInfo(update_data["timezone"])
+        except (ZoneInfoNotFoundError, KeyError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid timezone '{update_data['timezone']}'. Use a valid IANA timezone such as 'Asia/Kolkata'.",
+            )
+
+    # Validate status transition if requested and actually changing
     if "status" in update_data and update_data["status"] is not None:
         target_status = update_data.pop("status").lower().strip()
-        try:
-            transition_post(post, target_status)
-        except InvalidStateTransitionError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+        if target_status != (post.status or "").lower().strip():
+            try:
+                transition_post(post, target_status)
+            except InvalidStateTransitionError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
-    if "scheduled_time" in update_data and update_data["scheduled_time"] is not None:
+    if "scheduled_time" in update_data:
         raw_dt = update_data.pop("scheduled_time")
-        post.scheduled_time = to_utc(raw_dt)
+        if raw_dt is None:
+            post.scheduled_time = None
+        else:
+            effective_tz = update_data.get("timezone") or post.timezone or "Asia/Kolkata"
+            utc_dt = to_utc(raw_dt, from_tz_name=effective_tz)
+            if post.status == ContentStatus.SCHEDULED.value and utc_dt < datetime.now(timezone.utc) - timedelta(minutes=2):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Scheduled time must be in the future.",
+                )
+            post.scheduled_time = utc_dt
 
     if "publish_mode" in update_data and update_data["publish_mode"] is not None:
         requested_mode = update_data.pop("publish_mode").lower().strip()
@@ -303,6 +373,7 @@ def update_post(
     db.commit()
     db.refresh(post)
     return ScheduledPostResponse.model_validate(post)
+
 
 
 @router.delete(
@@ -358,6 +429,7 @@ def approve_post(
     return ScheduledPostResponse.model_validate(post)
 
 
+
 @router.post(
     "/content/posts/{post_id}/reject",
     response_model=ScheduledPostResponse,
@@ -394,6 +466,7 @@ def reject_post(
     return ScheduledPostResponse.model_validate(post)
 
 
+
 @router.post(
     "/content/posts/{post_id}/schedule",
     response_model=ScheduledPostResponse,
@@ -414,13 +487,33 @@ def schedule_post(
     if not post:
         raise HTTPException(status_code=404, detail="Post not found.")
 
+    if post.status == ContentStatus.PUBLISHED.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot reschedule an already published post.",
+        )
+
+    if post.status == ContentStatus.PUBLISHING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot reschedule while post is currently publishing. Wait for publishing to finish.",
+        )
+
     if post.status == ContentStatus.REJECTED.value:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot schedule rejected content. Please edit the post into draft status first.",
         )
 
-    user_tz = payload.timezone or "Asia/Kolkata"
+    user_tz = (payload.timezone or post.timezone or "Asia/Kolkata").strip()
+    try:
+        ZoneInfo(user_tz)
+    except (ZoneInfoNotFoundError, KeyError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid timezone '{user_tz}'. Use a valid IANA timezone such as 'Asia/Kolkata'.",
+        )
+
     utc_time = to_utc(payload.scheduled_time, from_tz_name=user_tz)
 
     now = datetime.now(timezone.utc)
@@ -430,19 +523,44 @@ def schedule_post(
             detail="Scheduled time must be in the future.",
         )
 
-    post.scheduled_time = utc_time
-    if payload.publish_mode:
-        post.publish_mode = payload.publish_mode.lower().strip()
+    # Prevent duplicate scheduling of another post on the same brand & platform at the same minute
+    window_start = utc_time - timedelta(seconds=59)
+    window_end = utc_time + timedelta(seconds=59)
+    conflict_stmt = select(ScheduledPost).where(
+        ScheduledPost.id != post.id,
+        func.lower(ScheduledPost.brand_name) == (post.brand_name or "").lower(),
+        func.lower(ScheduledPost.platform) == (post.platform or "").lower(),
+        ScheduledPost.status == ContentStatus.SCHEDULED.value,
+        ScheduledPost.scheduled_time >= window_start,
+        ScheduledPost.scheduled_time <= window_end,
+    )
+    conflicting = db.execute(conflict_stmt).scalars().first()
+    if conflicting is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Another {post.platform} post for {post.brand_name} is already scheduled at that time. "
+                "Please choose a different time slot at least 1 minute apart."
+            ),
+        )
 
     try:
         transition_post(post, ContentStatus.SCHEDULED.value)
     except InvalidStateTransitionError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    post.scheduled_time = utc_time
+    post.timezone = user_tz
+    if (post.platform or "").lower().strip() == "linkedin" and is_linkedin_manual_mode():
+        post.publish_mode = "manual"
+    elif payload.publish_mode:
+        post.publish_mode = payload.publish_mode.lower().strip()
+
     db.add(post)
     db.commit()
     db.refresh(post)
     return ScheduledPostResponse.model_validate(post)
+
 
 
 @router.post(
@@ -490,6 +608,7 @@ def retry_failed_post(
     return ScheduledPostResponse.model_validate(post)
 
 
+
 @router.post(
     "/content/posts/{post_id}/publish",
     response_model=ScheduledPostResponse,
@@ -511,6 +630,12 @@ async def publish_post_endpoint(
 
     if post.status == ContentStatus.PUBLISHED.value:
         return ScheduledPostResponse.model_validate(post)
+
+    if post.status == ContentStatus.PUBLISHING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Post is already being published. Please wait for the current attempt to finish.",
+        )
 
     if post.status in (ContentStatus.DRAFT.value, ContentStatus.PENDING_APPROVAL.value, ContentStatus.REJECTED.value):
         raise HTTPException(
@@ -647,3 +772,67 @@ def confirm_manual_publish(
     db.commit()
     db.refresh(post)
     return ScheduledPostResponse.model_validate(post)
+
+
+
+@router.post(
+    "/content/posts/{post_id}/improve",
+    response_model=PostImproveResponse,
+    summary="Improve Post Content with AI",
+    description="Improves grammar, clarity, engagement, hashtags, and brand voice for an unpublished post.",
+)
+async def improve_post_endpoint(
+    post_id: str,
+    payload: Optional[PostImproveRequest] = None,
+    db: Session = Depends(get_db),
+) -> PostImproveResponse:
+    try:
+        parsed_id = uuid.UUID(post_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+
+    post = db.get(ScheduledPost, parsed_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Post not found.")
+
+    if post.status == ContentStatus.PUBLISHED.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot modify content of an already published post.",
+        )
+
+    req = payload or PostImproveRequest()
+    improved = await improve_post_content(
+        brand_name=post.brand_name,
+        platform=post.platform,
+        headline=post.headline,
+        content=post.content,
+        hashtags=post.hashtags or [],
+        call_to_action=post.call_to_action,
+        focus=req.focus,
+        brand_voice=req.brand_voice or "Professional & Authoritative",
+        custom_instruction=req.custom_instruction,
+    )
+
+    applied = False
+    if req.apply_changes:
+        post.headline = improved["headline"]
+        post.content = improved["content"]
+        post.hashtags = improved["hashtags"]
+        post.call_to_action = improved["call_to_action"]
+        post.updated_at = datetime.now(timezone.utc)
+        db.add(post)
+        db.commit()
+        db.refresh(post)
+        applied = True
+
+    return PostImproveResponse(
+        post_id=post.id,
+        headline=improved["headline"],
+        content=improved["content"],
+        hashtags=improved["hashtags"],
+        call_to_action=improved["call_to_action"],
+        summary=improved["summary"],
+        used_ai=bool(improved.get("used_ai", False)),
+        applied=applied,
+    )

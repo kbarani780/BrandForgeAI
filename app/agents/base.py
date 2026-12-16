@@ -4,7 +4,7 @@ BrandForge AI — Base Agent Architecture.
 Provides the foundational abstract and reusable BaseAgent class for all specialist
 agents in the BrandForge AI multi-agent strategy pipeline.
 
-Supports NVIDIA NIM (OpenAI-compatible) as primary provider, with OpenRouter compatibility.
+Uses NVIDIA NIM (OpenAI-compatible).
 """
 
 import json
@@ -69,7 +69,7 @@ class BaseAgent(Generic[T]):
     Foundational agent class for all BrandForge AI specialist agents.
 
     Features:
-    - Lazy NVIDIA NIM / OpenRouter client resolution (never hits network on startup).
+    - Lazy NVIDIA NIM client resolution (never hits network on startup).
     - Asynchronous execution interface with automatic retry on schema mismatch.
     - Automatic JSON extraction, unwrapping, and Pydantic validation.
     - Safe error boundaries (secrets shielded from logs and exceptions).
@@ -90,7 +90,7 @@ class BaseAgent(Generic[T]):
         :param name: Human-readable agent identifier (e.g. 'Market Research Agent').
         :param system_prompt: Core system prompt guiding the agent's behavior.
         :param output_schema: The expected Pydantic model for structured output validation.
-        :param model: Specific LLM model identifier (falls back to NVIDIA_MODEL or OPENROUTER_MODEL).
+        :param model: Specific LLM model identifier (falls back to NVIDIA_MODEL).
         :param client: Optional pre-configured AsyncOpenAI client (primarily for testing).
         """
         self.name = name
@@ -101,26 +101,20 @@ class BaseAgent(Generic[T]):
 
     def get_client(self) -> Any:
         """
-        Return a pooled AsyncOpenAI client configured for NVIDIA NIM (or OpenRouter)
+        Return a pooled AsyncOpenAI client configured for NVIDIA NIM
         with configurable timeouts. Raises AgentConfigurationError if credentials are not set.
         """
         if self._client is not None:
             return self._client
 
-        api_key = (
-            os.getenv("NVIDIA_API_KEY", "").strip()
-            or os.getenv("OPENROUTER_API_KEY", "").strip()
-        )
+        api_key = os.getenv("NVIDIA_API_KEY", "").strip()
         if not api_key:
-            logger.warning("Agent [%s]: API key is missing (NVIDIA_API_KEY / OPENROUTER_API_KEY).", self.name)
+            logger.warning("Agent [%s]: API key is missing (NVIDIA_API_KEY).", self.name)
             raise AgentConfigurationError(
-                f"Agent '{self.name}' requires NVIDIA_API_KEY (or OPENROUTER_API_KEY) in the environment."
+                f"Agent '{self.name}' requires NVIDIA_API_KEY in the environment."
             )
 
-        if os.getenv("NVIDIA_API_KEY", "").strip():
-            base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
-        else:
-            base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
+        base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
 
         raw_timeout = (
             os.getenv("AI_AGENT_TIMEOUT_SECONDS", "").strip()
@@ -151,13 +145,12 @@ class BaseAgent(Generic[T]):
 
     def get_model(self) -> str:
         """
-        Resolve the target model name from agent config, NVIDIA_MODEL, or OPENROUTER_MODEL.
+        Resolve the target model name from agent config or NVIDIA_MODEL.
         Raises AgentConfigurationError if not configured.
         """
         model = (
             self.model
             or os.getenv("NVIDIA_MODEL", "")
-            or os.getenv("OPENROUTER_MODEL", "")
         ).strip()
         if not model:
             logger.warning("Agent [%s]: Model identifier is not configured.", self.name)

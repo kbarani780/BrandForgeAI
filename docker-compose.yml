@@ -49,6 +49,15 @@ services:
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
       NVIDIA_MODEL: ${NVIDIA_MODEL:-}
+      IMAGE_PROVIDER: ${IMAGE_PROVIDER:-local_card}
+      IMAGE_AUTO_GENERATE: ${IMAGE_AUTO_GENERATE:-true}
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-}
+      MEDIA_STORAGE_DIR: ${MEDIA_STORAGE_DIR:-/app/uploads/media}
+      MEDIA_STORAGE_PROVIDER: ${MEDIA_STORAGE_PROVIDER:-local}
+      GETPRONTO_API_KEY: ${GETPRONTO_API_KEY:-}
+      GETPRONTO_BASE_URL: ${GETPRONTO_BASE_URL:-https://api.getpronto.io/v1}
+      GETPRONTO_FOLDER: ${GETPRONTO_FOLDER:-brandforge}
+      VERIFY_MEDIA_URL_REACHABILITY: ${VERIFY_MEDIA_URL_REACHABILITY:-true}
       ENABLE_BACKGROUND_SCHEDULER: ${ENABLE_BACKGROUND_SCHEDULER:-true}
       INSTAGRAM_APP_ID: ${INSTAGRAM_APP_ID:-}
       INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}
@@ -69,8 +78,10 @@ services:
       LINKEDIN_FRONTEND_REDIRECT_URL: ${LINKEDIN_FRONTEND_REDIRECT_URL:-http://localhost:3000/integrations}
       LINKEDIN_SCOPES: ${LINKEDIN_SCOPES:-openid profile email w_member_social}
       LINKEDIN_API_VERSION: ${LINKEDIN_API_VERSION:-202611}
+    volumes:
+      - media_uploads:/app/uploads
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     networks:
       - brandforge-network
     healthcheck:
@@ -95,7 +106,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     networks:
       - brandforge-network
     healthcheck:
@@ -110,6 +121,8 @@ services:
 # ------------------------------------------------------------------------------
 volumes:
   postgres_data:
+    driver: local
+  media_uploads:
     driver: local
 
 networks:

@@ -53,21 +53,14 @@ def get_ai_timeout_seconds() -> float:
 
 def get_ai_provider_config() -> Optional[Tuple[str, str, str]]:
     """
-    Resolve (api_key, base_url, model) for NVIDIA NIM or OpenRouter without changing
-    the configured provider or model. Returns None if no API key is set.
+    Resolve (api_key, base_url, model) for NVIDIA NIM. Returns None if no API key is set.
     """
-    nvidia_key = os.getenv("NVIDIA_API_KEY", "").strip()
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    api_key = nvidia_key or openrouter_key
+    api_key = os.getenv("NVIDIA_API_KEY", "").strip()
     if not api_key:
         return None
 
-    if nvidia_key:
-        base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
-        model = os.getenv("NVIDIA_MODEL", DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
-    else:
-        base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
-        model = os.getenv("OPENROUTER_MODEL", DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+    base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
+    model = os.getenv("NVIDIA_MODEL", DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
     return api_key, base_url, model
 
 
@@ -169,8 +162,11 @@ def _build_default_image_metadata(
     brand_voice: str,
 ) -> Dict[str, Any]:
     """Builds honest image metadata (never faking a generated image)."""
-    spec = get_platform_image_spec(platform)
     provider_status = get_image_provider_status()
+    spec = get_platform_image_spec(
+        platform,
+        output_format=provider_status.get("output_format") or "png",
+    )
     prompt = build_brand_visual_prompt(
         brand_name=brand_name,
         platform=platform,
@@ -181,22 +177,28 @@ def _build_default_image_metadata(
         "Image provider is configured; generate or attach a visual asset."
         if provider_status["configured"]
         else (
-            "No image generation provider API key is configured. NVIDIA Nemotron generated "
+            provider_status.get("configuration_error")
+            or "No image generation provider API key is configured. NVIDIA Nemotron generated "
             "the caption and visual prompt only—upload an image or choose an existing asset."
         )
     )
     return {
         "status": "pending_generation" if provider_status["configured"] else "unavailable",
+        "job_status": "pending" if provider_status["configured"] else "unavailable",
         "provider": provider_status["provider"],
+        "model": provider_status.get("model"),
+        "error_code": None,
         "asset_id": None,
         "preview_url": None,
         "public_https_url": None,
         "requires_public_https_for_auto_publish": platform in ("instagram", "facebook"),
+        "platform_ready_for_auto_publish": False,
         "dimensions": {
             "width": spec["width"],
             "height": spec["height"],
             "aspect_ratio": spec["aspect_ratio"],
             "format": spec["format"],
+            "validated": False,
         },
         "prompt": prompt,
         "visual_style": f"{brand_voice} editorial",
@@ -310,7 +312,7 @@ async def generate_posts_with_ai(
     Optionally invokes configurable ImageGenerationService when attach_images=True and db is provided.
     """
     platform = (platform_override or automation.platform or "linkedin").lower().strip()
-    api_key = os.getenv("NVIDIA_API_KEY", "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip()
+    api_key = os.getenv("NVIDIA_API_KEY", "").strip()
 
     if not api_key:
         results = generate_fallback_posts(
@@ -320,16 +322,8 @@ async def generate_posts_with_ai(
             scheduled_times=scheduled_times,
         )
     else:
-        base_url = (
-            os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
-            if os.getenv("NVIDIA_API_KEY", "").strip()
-            else os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
-        )
-        model = (
-            os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
-            if os.getenv("NVIDIA_API_KEY", "").strip()
-            else os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
-        )
+        base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
+        model = os.getenv("NVIDIA_MODEL", DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
 
 PLATFORM_COPY_GUIDANCE: Dict[str, str] = {
     "instagram": (
@@ -661,7 +655,7 @@ async def stream_chat_completion(
     client: Optional[Any] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     """
-    Streams conversational chat deltas asynchronously from NVIDIA NIM / OpenRouter.
+    Streams conversational chat deltas asynchronously from NVIDIA NIM.
     Yields dicts:
       {"type": "delta", "text": "..."}
       {"type": "done", "text": "...", "ai_ms": float, "first_token_ms": float}
@@ -755,3 +749,103 @@ async def generate_chat_completion(
     text = (completion.choices[0].message.content or "").strip()
     logger.info("AI completion finished: model=%s chars=%d ai_ms=%.1f", model, len(text), total_ms)
     return text, round(total_ms, 1)
+
+
+async def improve_post_content(
+    *,
+    brand_name: str,
+    platform: str,
+    headline: Optional[str],
+    content: str,
+    hashtags: Optional[List[str]] = None,
+    call_to_action: Optional[str] = None,
+    focus: str = "all",
+    brand_voice: str = "Professional & Authoritative",
+    custom_instruction: Optional[str] = None,
+    client: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Improves a post's headline, caption, hashtags, and CTA for grammar, clarity,
+    engagement, and brand voice using the configured LLM, with a safe deterministic fallback.
+    """
+    clean_hashtags = _normalize_hashtags(hashtags or [], [])
+    focus_key = (focus or "all").strip().lower()
+    focus_guidance = {
+        "grammar": "Fix grammar, spelling, punctuation, and sentence flow while preserving the core message.",
+        "clarity": "Make the post sharper, easier to scan, and more concise without losing key value.",
+        "engagement": "Strengthen the opening hook, readability, and call-to-action to boost engagement.",
+        "brand_voice": f"Align tone and vocabulary with the brand voice: {brand_voice}.",
+        "all": f"Improve grammar, clarity, engagement hook, CTA, and alignment with brand voice ({brand_voice}).",
+    }.get(focus_key, f"Improve grammar, clarity, engagement, and brand voice ({brand_voice}).")
+
+    extra_note = f"\nAdditional user instruction: {custom_instruction.strip()}" if custom_instruction and custom_instruction.strip() else ""
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are an expert social media editor. Return ONLY valid JSON with keys: "
+                '"headline" (string or null), "content" (string), "hashtags" (array of #strings), '
+                '"call_to_action" (string or null), "summary" (short 1-sentence explanation of improvements).'
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Brand: {brand_name}\n"
+                f"Platform: {platform}\n"
+                f"Goal: {focus_guidance}{extra_note}\n\n"
+                f"Current Headline: {headline or ''}\n"
+                f"Current Caption:\n{content}\n\n"
+                f"Current CTA: {call_to_action or ''}\n"
+                f"Current Hashtags: {', '.join(clean_hashtags)}\n"
+            ),
+        },
+    ]
+
+    try:
+        raw_text, _ = await generate_chat_completion(
+            messages,
+            temperature=0.5,
+            max_tokens=900,
+            client=client,
+        )
+        if raw_text:
+            parsed = json.loads(_strip_json_markdown_fences(raw_text))
+            if isinstance(parsed, dict) and str(parsed.get("content") or "").strip():
+                improved_content = str(parsed["content"]).strip()
+                improved_headline = (
+                    str(parsed["headline"]).strip()
+                    if parsed.get("headline") is not None and str(parsed["headline"]).strip()
+                    else headline
+                )
+                improved_cta = (
+                    str(parsed["call_to_action"]).strip()
+                    if parsed.get("call_to_action") is not None and str(parsed["call_to_action"]).strip()
+                    else call_to_action
+                )
+                improved_tags = _normalize_hashtags(parsed.get("hashtags"), clean_hashtags)
+                summary = str(parsed.get("summary") or "Improved grammar, clarity, and engagement.").strip()
+                return {
+                    "headline": improved_headline,
+                    "content": improved_content,
+                    "hashtags": improved_tags,
+                    "call_to_action": improved_cta,
+                    "summary": summary,
+                    "used_ai": True,
+                }
+    except Exception as exc:
+        logger.warning("AI post improvement fell back to deterministic polish: %s", exc)
+
+    # Deterministic fallback when AI provider is unconfigured or unavailable
+    polished_content = re.sub(r"[ \t]+", " ", (content or "").strip())
+    polished_content = re.sub(r"\n{3,}", "\n\n", polished_content)
+    polished_headline = headline.strip() if isinstance(headline, str) and headline.strip() else None
+    polished_cta = call_to_action.strip() if isinstance(call_to_action, str) and call_to_action.strip() else None
+    return {
+        "headline": polished_headline,
+        "content": polished_content,
+        "hashtags": clean_hashtags,
+        "call_to_action": polished_cta,
+        "summary": "Cleaned formatting and normalized hashtags (AI provider unavailable; original voice preserved).",
+        "used_ai": False,
+    }

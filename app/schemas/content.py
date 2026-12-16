@@ -30,6 +30,10 @@ class ScheduledPostCreate(ScheduledPostBase):
     social_account_id: Optional[uuid.UUID] = Field(default=None, description="Explicit connected SocialAccount UUID.")
     status: str = Field(default="scheduled", description="draft, pending_approval, scheduled, published")
     approval_status: str = Field(default="approved", description="pending, approved, rejected")
+    generate_image: Optional[bool] = Field(
+        default=None,
+        description="Optional override to auto-generate (True/None) or disable (False) AI image generation for this post.",
+    )
 
 
 class ScheduledPostUpdate(BaseModel):
@@ -55,6 +59,30 @@ class PostApproveRequest(BaseModel):
 
 class PostRejectRequest(BaseModel):
     rejection_reason: str = Field(..., min_length=2, max_length=500, description="Reason for rejection.")
+
+
+class PostImproveRequest(BaseModel):
+    focus: str = Field(
+        default="all",
+        description="Improvement focus: all, grammar, clarity, engagement, or brand_voice.",
+    )
+    brand_voice: Optional[str] = Field(default=None, max_length=255)
+    custom_instruction: Optional[str] = Field(default=None, max_length=500)
+    apply_changes: bool = Field(
+        default=False,
+        description="If true, persists improved fields directly onto the post.",
+    )
+
+
+class PostImproveResponse(BaseModel):
+    post_id: uuid.UUID
+    headline: Optional[str] = None
+    content: str
+    hashtags: List[str] = Field(default_factory=list)
+    call_to_action: Optional[str] = None
+    summary: str
+    used_ai: bool = True
+    applied: bool = False
 
 
 class PostScheduleRequest(BaseModel):

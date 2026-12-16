@@ -93,15 +93,16 @@ class TestStatus:
     def test_response_contains_expected_keys(self):
         data = client.get("/api/v1/status").json()
         assert "version" in data
-        assert "openrouter" in data
-        assert "api_key_configured" in data["openrouter"]
-        assert "model_configured" in data["openrouter"]
+        assert data["active_provider"] == "nvidia"
+        assert "openrouter" not in data
+        assert "api_key_configured" in data["nvidia"]
+        assert "model_configured" in data["nvidia"]
 
     def test_does_not_expose_api_key_value(self):
         """The status endpoint must never return the raw API key."""
         data = client.get("/api/v1/status").json()
         # The key must not appear anywhere in the serialised response.
-        raw_key = os.getenv("OPENROUTER_API_KEY", "")
+        raw_key = os.getenv("NVIDIA_API_KEY", "")
         if raw_key:
             assert raw_key not in str(data)
 
@@ -141,24 +142,24 @@ class TestAITestMissingConfig:
         """When API key is absent the endpoint returns 503."""
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("OPENROUTER_API_KEY", "NVIDIA_API_KEY")
+            if k not in ("NVIDIA_API_KEY",)
         }
-        env["OPENROUTER_MODEL"] = "openai/gpt-4o-mini"
+        env["NVIDIA_MODEL"] = "nvidia/test-model"
 
         with patch.dict(os.environ, env, clear=True):
             response = client.post(
                 "/api/v1/ai-test", json={"message": "Hello"}
             )
         assert response.status_code == 503
-        assert "OpenRouter" in response.json()["detail"] or "configured" in response.json()["detail"].lower()
+        assert "NVIDIA" in response.json()["detail"] and "configured" in response.json()["detail"].lower()
 
     def test_missing_model_returns_503(self):
         """When model is absent the endpoint returns 503."""
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("OPENROUTER_MODEL", "NVIDIA_MODEL")
+            if k not in ("NVIDIA_MODEL",)
         }
-        env["OPENROUTER_API_KEY"] = "dummy-key-for-test"
+        env["NVIDIA_API_KEY"] = "dummy-key-for-test"
 
         with patch.dict(os.environ, env, clear=True):
             response = client.post(
@@ -198,20 +199,18 @@ class TestAITestMockedSuccess:
         with patch.dict(
             os.environ,
             {
-                "OPENROUTER_API_KEY": "test-key",
-                "OPENROUTER_MODEL": model,
-                "NVIDIA_API_KEY": "",
-                "NVIDIA_MODEL": "",
+                "NVIDIA_API_KEY": "test-key",
+                "NVIDIA_MODEL": model,
             },
         ):
-            with patch("app.main._get_openrouter_client", return_value=mock_client):
+            with patch("app.main._get_ai_client", return_value=mock_client):
                 return client.post("/api/v1/ai-test", json={"message": message})
 
     def test_successful_response_returns_200(self):
         response = self._run_mocked_request(
             message="Tell me about brand strategy.",
             answer="Brand strategy involves defining your mission and values.",
-            model="openai/gpt-4o-mini",
+            model="nvidia/test-model",
         )
         assert response.status_code == 200
 
@@ -219,19 +218,19 @@ class TestAITestMockedSuccess:
         response = self._run_mocked_request(
             message="Give me three brand positioning ideas.",
             answer="1. Eco-first. 2. Transparency. 3. Community.",
-            model="openai/gpt-4o-mini",
+            model="nvidia/test-model",
         )
         data = response.json()
         assert "model" in data
         assert "answer" in data
-        assert data["model"] == "openai/gpt-4o-mini"
+        assert data["model"] == "nvidia/test-model"
         assert "Eco-first" in data["answer"]
 
     def test_response_does_not_expose_api_key(self):
         response = self._run_mocked_request(
             message="Any question.",
             answer="Any answer.",
-            model="openai/gpt-4o-mini",
+            model="nvidia/test-model",
         )
         assert "test-key" not in response.text
 
@@ -244,9 +243,9 @@ class TestAITestMockedSuccess:
 
         with patch.dict(
             os.environ,
-            {"OPENROUTER_API_KEY": "test-key", "OPENROUTER_MODEL": "openai/gpt-4o-mini"},
+            {"NVIDIA_API_KEY": "test-key", "NVIDIA_MODEL": "nvidia/test-model"},
         ):
-            with patch("app.main._get_openrouter_client", return_value=mock_client):
+            with patch("app.main._get_ai_client", return_value=mock_client):
                 response = client.post(
                     "/api/v1/ai-test", json={"message": "Cause a failure"}
                 )

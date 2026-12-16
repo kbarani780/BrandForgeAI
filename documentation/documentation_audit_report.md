@@ -113,12 +113,12 @@ The bibliography in Chapter 24 of `documentation/final_year_project_report.md` w
 
 The following documentation files were verified and enriched during this audit:
 
-1. [final_year_project_report.md](file:///c:/Users/Madhavan/Documents/BrandForgeAI/documentation/final_year_project_report.md):
+1. [final_year_project_report.md](file:///E:/BrandForgeAI/documentation/final_year_project_report.md):
    - Added explicit academic disclosure under Market Research Agent regarding parametric heuristic modeling vs. empirical market surveys.
    - Added technical documentation on OAuth token expiration and third-party refresh constraints.
    - Clarified scheduler horizontal scaling isolation requirements under Chapter 21.
-2. [viva_preparation_qa.md](file:///c:/Users/Madhavan/Documents/BrandForgeAI/documentation/viva_preparation_qa.md):
+2. [viva_preparation_qa.md](file:///E:/BrandForgeAI/documentation/viva_preparation_qa.md):
    - Added Question 31 addressing parametric market insights vs empirical research.
    - Added Question 32 detailing OAuth token lifecycle handling and graceful error handling.
-3. [documentation_audit_report.md](file:///c:/Users/Madhavan/Documents/BrandForgeAI/documentation/documentation_audit_report.md):
+3. [documentation_audit_report.md](file:///E:/BrandForgeAI/documentation/documentation_audit_report.md):
    - Created this comprehensive quality audit document summarizing findings, verifications, and compliance.

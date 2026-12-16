@@ -29,7 +29,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=brandforge:brandforge . .
 
 # Copy entrypoint script and make it executable
-RUN chmod +x /app/docker-entrypoint.sh
+RUN mkdir -p /app/uploads/media && chown -R brandforge:brandforge /app/uploads && chmod +x /app/docker-entrypoint.sh
 
 # Switch to non-root user
 USER brandforge

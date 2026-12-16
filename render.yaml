@@ -67,6 +67,16 @@ services:
         value: https://integrate.api.nvidia.com/v1
       - key: NVIDIA_MODEL
         value: nvidia/nemotron-3.5-lightning-30b-a3b
+      - key: IMAGE_PROVIDER
+        value: local_card
+      - key: IMAGE_AUTO_GENERATE
+        value: "true"
+      - key: MEDIA_STORAGE_PROVIDER
+        value: getpronto
+      - key: GETPRONTO_API_KEY
+        sync: false
+      - key: GETPRONTO_FOLDER
+        value: brandforge
       - key: INSTAGRAM_CONFIG_ID
         sync: false
       - key: INSTAGRAM_REDIRECT_URI
@@ -124,5 +134,15 @@ services:
         value: https://integrate.api.nvidia.com/v1
       - key: NVIDIA_MODEL
         value: nvidia/nemotron-3.5-lightning-30b-a3b
+      - key: IMAGE_PROVIDER
+        value: local_card
+      - key: IMAGE_AUTO_GENERATE
+        value: "true"
+      - key: MEDIA_STORAGE_PROVIDER
+        value: getpronto
+      - key: GETPRONTO_API_KEY
+        sync: false
+      - key: GETPRONTO_FOLDER
+        value: brandforge
       - key: LINKEDIN_API_VERSION
         value: "202611"

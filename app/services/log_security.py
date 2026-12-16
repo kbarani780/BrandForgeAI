@@ -10,11 +10,13 @@ import re
 from typing import Any
 
 _SENSITIVE_KV_PATTERN = re.compile(
-    r"(?i)\b(access_token|client_secret|refresh_token|input_token|fb_exchange_token|code|state|browser_nonce|session_id)=([^&\s\"']+)"
+    r"(?i)\b(access_token|client_secret|refresh_token|input_token|fb_exchange_token|openai_api_key|cloudflare_api_token|cloudflare_account_id|x-auth-key|api_key|code|state|browser_nonce|session_id)=([^&\s\"']+)"
 )
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.\|=]+")
 _COOKIE_PATTERN = re.compile(r"(?i)\b(brandforge_oauth_binding)=([^;\s\"']+)")
-_RAW_TOKEN_PATTERN = re.compile(r"\b(?:EAA|IGQVJ|IGAA|gAAAA)[A-Za-z0-9_\-=]{12,}")
+_RAW_TOKEN_PATTERN = re.compile(
+    r"\b(?:EAA|IGQVJ|IGAA|gAAAA)[A-Za-z0-9_\-=]{12,}|\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{16,}\b|\bnvapi-[A-Za-z0-9_\-]{12,}\b"
+)
 
 
 def redact_sensitive_text(value: str) -> str:

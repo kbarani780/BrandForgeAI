@@ -295,33 +295,92 @@ export interface MediaAsset {
   height?: number | null;
   platform_target?: string | null;
   provider: string;
+  storage_provider?: string | null;
+  storage_key?: string | null;
+  public_upload_status?: string | null;
+  public_uploaded_at?: string | null;
+  last_sync_error?: string | null;
   prompt?: string | null;
   created_at: string;
 }
 
 export interface MediaProviderStatus {
   configured: boolean;
+  available?: boolean;
   provider: string;
   model?: string | null;
+  quality?: string | null;
+  output_format?: string | null;
+  timeout_seconds?: number;
+  auto_generate_enabled?: boolean;
+  max_retries?: number;
+  configuration_error?: string | null;
   public_media_https_configured: boolean;
+  storage_provider?: string | null;
+  storage_configured?: boolean;
+  storage_public_domain_configured?: boolean;
+  storage_configuration_error?: string | null;
   text_model_note: string;
 }
 
 export interface MediaGenerateResponse {
-  status: "generated" | "unavailable" | "error" | string;
+  status: "generated" | "unavailable" | "failed" | "error" | "pending" | "processing" | string;
   provider: string;
+  model?: string | null;
+  error_code?: string | null;
+  job_id?: string | null;
+  job_status?: string | null;
+  reused_existing?: boolean;
+  retries_used?: number;
   asset?: MediaAsset | null;
   preview_url?: string | null;
   public_https_url?: string | null;
+  storage_provider?: string | null;
+  storage_key?: string | null;
+  public_upload_status?: string | null;
+  public_uploaded_at?: string | null;
+  last_sync_error?: string | null;
   dimensions: {
     width: number;
     height: number;
     aspect_ratio: string;
     format: string;
+    file_size_bytes?: number;
+    validated?: boolean;
   };
   prompt: string;
   visual_style: string;
   message: string;
+}
+
+export interface PostImageStatusResponse {
+  post_id: string;
+  platform: string;
+  status: string;
+  job_id?: string | null;
+  job_status?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  error_code?: string | null;
+  preview_url?: string | null;
+  public_https_url?: string | null;
+  storage_provider?: string | null;
+  storage_key?: string | null;
+  public_upload_status?: string | null;
+  public_uploaded_at?: string | null;
+  last_sync_error?: string | null;
+  platform_ready_for_auto_publish: boolean;
+  dimensions: {
+    width?: number;
+    height?: number;
+    aspect_ratio?: string;
+    format?: string;
+    file_size_bytes?: number;
+    validated?: boolean;
+  };
+  prompt?: string | null;
+  message?: string | null;
+  media_urls: string[];
 }
 
 export interface ChatMessage {
@@ -360,5 +419,16 @@ export interface ChatTurnResponse {
   user_message: ChatMessage;
   assistant_message: ChatMessage;
   timings?: ChatTimings | null;
+}
+
+export interface PostImproveResponse {
+  post_id: string;
+  headline?: string | null;
+  content: string;
+  hashtags: string[];
+  call_to_action?: string | null;
+  summary: string;
+  used_ai: boolean;
+  applied: boolean;
 }
 

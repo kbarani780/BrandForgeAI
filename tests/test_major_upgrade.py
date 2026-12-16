@@ -69,10 +69,7 @@ VALID_PNG_BYTES = (
 def setup_upgrade_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("IMAGE_PROVIDER", "none")
-    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("LINKEDIN_PUBLISHING_MODE", "manual")
 
     Base.metadata.create_all(bind=engine)
@@ -288,30 +285,22 @@ class TestImageGenerationAndMediaLibrary:
         assert bad_res.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_mocked_openai_image_provider_generates_and_saves(self, setup_upgrade_db, monkeypatch):
+    async def test_local_card_provider_generates_and_saves(self, setup_upgrade_db, monkeypatch):
         db = setup_upgrade_db
-        monkeypatch.setenv("IMAGE_PROVIDER", "openai")
-        monkeypatch.setenv("IMAGE_API_KEY", "sk-test-dummy-image-key")
-        monkeypatch.setenv("IMAGE_MODEL", "gpt-image-1")
-
-        b64 = base64.b64encode(VALID_PNG_BYTES).decode("ascii")
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.return_value = {"data": [{"b64_json": b64}]}
-
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.post = AsyncMock(return_value=mock_resp)
+        monkeypatch.setenv("IMAGE_PROVIDER", "local_card")
+        monkeypatch.setenv("MEDIA_STORAGE_PROVIDER", "local")
+        monkeypatch.setenv("GETPRONTO_API_KEY", "")
 
         res = await image_generation_service.generate_for_post(
             db,
             brand_name="EcoPulse Robotics",
             platform="instagram",
             topic="Autonomous solar weeding",
-            client=mock_client,
         )
         assert res.status == "generated"
-        assert res.provider == "openai"
+        assert res.provider == "local_card"
         assert res.asset_id is not None
+        assert res.dimensions["format"] == "jpeg"
         assert res.public_https_url is None  # no MEDIA_PUBLIC_BASE_URL set
         assert is_public_https_url("https://cdn.example.com/img.jpg") is True
         assert is_public_https_url("http://localhost:8000/api/v1/media/123") is False
@@ -611,8 +600,6 @@ class TestChatFirstConversationalWorkflows:
     def test_careerlaunch_exact_prompt_and_stale_linkedin_focus(
         self, setup_upgrade_db, seed_strategy, monkeypatch
     ):
-        monkeypatch.delenv("IMAGE_API_KEY", raising=False)
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
         db = setup_upgrade_db
 

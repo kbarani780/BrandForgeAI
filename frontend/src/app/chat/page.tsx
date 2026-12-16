@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { Header } from "@/components/Header";
+import { PostImagePanel } from "@/components/PostImagePanel";
 import {
   formatAssistantMessageForCopy,
   formatMessageForCopy,
@@ -40,6 +41,7 @@ import {
   editPostInChat,
   getChatSession,
   getMediaProviderStatus,
+  getPostImageStatus,
   listBrandStrategies,
   listChatSessions,
   listMediaAssets,
@@ -54,6 +56,7 @@ import {
   ChatSession,
   MediaAsset,
   MediaProviderStatus,
+  PostImageStatusResponse,
   ScheduledPost,
 } from "@/types";
 
@@ -253,7 +256,12 @@ export default function ChatWorkspacePage() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [libraryPickerPostId, setLibraryPickerPostId] = useState<string | null>(null);
   const [libraryAssets, setLibraryAssets] = useState<MediaAsset[]>([]);
+  const [postOverrides, setPostOverrides] = useState<Record<string, PostImageStatusResponse>>({});
   const [clipboardFallback, setClipboardFallback] = useState<{ message: string; text: string } | null>(null);
+
+  const handlePostImageUpdated = useCallback((postId: string, updated: PostImageStatusResponse) => {
+    setPostOverrides((prev) => ({ ...prev, [postId]: updated }));
+  }, []);
 
   const handleCopyError = useCallback((message: string, text: string) => {
     setError(message);
@@ -528,7 +536,8 @@ export default function ChatWorkspacePage() {
         post_id: postId,
       });
       if (postId) {
-        await handleSend(`Show my scheduled posts`);
+        const refreshed = await getPostImageStatus(postId);
+        handlePostImageUpdated(postId, refreshed);
       } else {
         setAttachedAsset(asset);
       }
@@ -551,10 +560,12 @@ export default function ChatWorkspacePage() {
 
   const attachLibraryAsset = async (assetId: string) => {
     if (!libraryPickerPostId) return;
+    const targetId = libraryPickerPostId;
     try {
-      await attachMediaToPost(assetId, libraryPickerPostId);
+      await attachMediaToPost(assetId, targetId);
       setLibraryPickerPostId(null);
-      await handleSend("Show pending approvals");
+      const refreshed = await getPostImageStatus(targetId);
+      handlePostImageUpdated(targetId, refreshed);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to attach asset.");
     }
@@ -729,13 +740,35 @@ export default function ChatWorkspacePage() {
 
       return (
         <div className="mt-3 space-y-2.5">
-          {list.map((post) => {
+          {list.map((rawPost) => {
+            const postId = String(rawPost.id);
+            const liveOverride = postOverrides[postId];
+            const post = liveOverride
+              ? {
+                  ...rawPost,
+                  media_urls: liveOverride.media_urls,
+                  image_metadata: {
+                    ...((rawPost.image_metadata as Record<string, unknown>) || {}),
+                    status: liveOverride.status,
+                    job_status: liveOverride.job_status,
+                    job_id: liveOverride.job_id,
+                    provider: liveOverride.provider,
+                    model: liveOverride.model,
+                    error_code: liveOverride.error_code,
+                    preview_url: liveOverride.preview_url,
+                    public_https_url: liveOverride.public_https_url,
+                    platform_ready_for_auto_publish: liveOverride.platform_ready_for_auto_publish,
+                    dimensions: liveOverride.dimensions,
+                    prompt: liveOverride.prompt,
+                    message: liveOverride.message,
+                  },
+                }
+              : rawPost;
             const mediaUrls = Array.isArray(post.media_urls) ? (post.media_urls as string[]) : [];
-            const firstImage = mediaUrls[0];
-            const visualPrompt = formatVisualPromptForCopy(post);
+            const imgMeta = (post.image_metadata || null) as Record<string, unknown> | null;
             return (
               <div
-                key={String(post.id)}
+                key={postId}
                 className="p-3.5 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/70 space-y-2 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -786,51 +819,26 @@ export default function ChatWorkspacePage() {
                   </p>
                 )}
 
-                {visualPrompt && (
-                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                        Visual Concept
-                      </span>
-                      <CopyButton
-                        variant="card"
-                        text={visualPrompt}
-                        label="Copy Prompt"
-                        ariaLabel="Copy visual concept prompt"
-                        tooltip="Copy visual concept prompt"
-                        onCopyError={handleCopyError}
-                      />
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300">{visualPrompt}</p>
-                  </div>
-                )}
-
-                {firstImage ? (
-                  <div className="pt-1 space-y-1">
-                    <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 block">
-                      Image Attached
-                    </span>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={resolveMediaPreviewUrl(firstImage)}
-                      alt={String(post.headline || "Post visual")}
-                      className="max-h-40 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"
-                    />
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      No image attached
-                      {mediaStatus && !mediaStatus.configured
-                        ? " (image provider not configured — upload or select from Content Library later)"
-                        : " — upload an image or select from Content Library"}
-                    </span>
-                  </div>
-                )}
+                <PostImagePanel
+                  postId={postId}
+                  platform={String(post.platform || "instagram")}
+                  headline={post.headline ? String(post.headline) : null}
+                  postStatus={String(post.status || "draft")}
+                  mediaUrls={mediaUrls}
+                  imageMetadata={imgMeta}
+                  mediaStatus={mediaStatus}
+                  onUploadClick={(id) => {
+                    setUploadTargetPostId(id);
+                    postImageUploadRef.current?.click();
+                  }}
+                  onChooseLibraryClick={(id) => openLibraryForPost(id)}
+                  onPostImageUpdated={handlePostImageUpdated}
+                  onError={(msgErr) => setError(msgErr)}
+                  onCopyError={handleCopyError}
+                />
 
                 <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
-                  Post ID: {String(post.id)}
+                  Post ID: {postId}
                 </div>
 
                 {Boolean(post.error_message) && (
@@ -843,42 +851,29 @@ export default function ChatWorkspacePage() {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <CopyButton
                     variant="card"
+                    text={formatMessageForCopy(String(post.content || ""))}
+                    label="Copy Caption"
+                    ariaLabel="Copy post caption text"
+                    tooltip="Copy caption text only"
+                    onCopyError={handleCopyError}
+                  />
+                  <CopyButton
+                    variant="card"
                     text={formatPostPreviewForCopy(post)}
                     label="Copy Post"
-                    ariaLabel="Copy post caption and hashtags"
-                    tooltip="Copy generated headline, caption, CTA & hashtags"
+                    ariaLabel="Copy full post headline, caption, CTA, and hashtags"
+                    tooltip="Copy complete post (headline, caption, CTA & hashtags)"
                     onCopyError={handleCopyError}
                   />
                   {post.status !== "published" && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleSend(`Edit post ${String(post.id)}`)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUploadTargetPostId(String(post.id));
-                          postImageUploadRef.current?.click();
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                      >
-                        <Upload className="w-3 h-3" />
-                        Upload Image
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openLibraryForPost(String(post.id))}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                      >
-                        <FolderOpen className="w-3 h-3" />
-                        Library
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => handleSend(`Edit post ${postId}`)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      Edit
+                    </button>
                   )}
                   {post.status === "pending_approval" && (
                     <button
@@ -931,61 +926,52 @@ export default function ChatWorkspacePage() {
 
     if (type === "image_generation_result" && p.image_result && p.post) {
       const img = p.image_result as Record<string, unknown>;
-      const post = p.post as Record<string, unknown>;
-      const preview = String(img.preview_url || "");
-      const fullPrompt = formatVisualPromptForCopy(img) || formatVisualPromptForCopy(post);
+      const rawPost = p.post as Record<string, unknown>;
+      const postId = String(rawPost.id);
+      const liveOverride = postOverrides[postId];
+      const postMediaUrls = liveOverride
+        ? liveOverride.media_urls
+        : Array.isArray(rawPost.media_urls)
+          ? (rawPost.media_urls as string[])
+          : img.preview_url
+            ? [String(img.public_https_url || img.preview_url)]
+            : [];
+      const mergedMeta = liveOverride
+        ? {
+            ...img,
+            status: liveOverride.status,
+            job_status: liveOverride.job_status,
+            job_id: liveOverride.job_id,
+            provider: liveOverride.provider,
+            model: liveOverride.model,
+            error_code: liveOverride.error_code,
+            preview_url: liveOverride.preview_url,
+            public_https_url: liveOverride.public_https_url,
+            platform_ready_for_auto_publish: liveOverride.platform_ready_for_auto_publish,
+            dimensions: liveOverride.dimensions,
+            prompt: liveOverride.prompt,
+            message: liveOverride.message,
+          }
+        : img;
       return (
-        <div className="mt-3 p-4 rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/70 space-y-3 text-xs">
-          {preview && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={resolveMediaPreviewUrl(preview)}
-              alt="Generated asset preview"
-              className="max-h-56 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"
-            />
-          )}
-          {fullPrompt && (
-            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <ImageIcon className="w-4 h-4" />
-                  {preview
-                    ? "Visual Generation Prompt"
-                    : "Visual Prompt Ready (Upload or Select Existing Asset)"}
-                </div>
-                <CopyButton
-                  variant="card"
-                  text={fullPrompt}
-                  label="Copy Prompt"
-                  ariaLabel="Copy complete visual prompt"
-                  tooltip="Copy complete visual prompt"
-                  onCopyError={handleCopyError}
-                />
-              </div>
-              <p className="text-[11px] opacity-90 whitespace-pre-line">{fullPrompt}</p>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setUploadTargetPostId(String(post.id));
-                postImageUploadRef.current?.click();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Upload Image
-            </button>
-            <button
-              type="button"
-              onClick={() => openLibraryForPost(String(post.id))}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              Choose from Content Library
-            </button>
-          </div>
+        <div className="mt-3 p-4 rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/70 space-y-2 text-xs">
+          <PostImagePanel
+            postId={postId}
+            platform={String(rawPost.platform || "instagram")}
+            headline={rawPost.headline ? String(rawPost.headline) : null}
+            postStatus={String(rawPost.status || "draft")}
+            mediaUrls={postMediaUrls}
+            imageMetadata={mergedMeta}
+            mediaStatus={mediaStatus}
+            onUploadClick={(id) => {
+              setUploadTargetPostId(id);
+              postImageUploadRef.current?.click();
+            }}
+            onChooseLibraryClick={(id) => openLibraryForPost(id)}
+            onPostImageUpdated={handlePostImageUpdated}
+            onError={(msgErr) => setError(msgErr)}
+            onCopyError={handleCopyError}
+          />
         </div>
       );
     }
@@ -1097,12 +1083,17 @@ export default function ChatWorkspacePage() {
         </div>
 
         <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-          {mediaStatus && !mediaStatus.configured && (
+          {mediaStatus && mediaStatus.configured ? (
+            <span className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+              <ImageIcon className="w-3 h-3" />
+              Images: {mediaStatus.provider.toUpperCase()} ({mediaStatus.model || "configured"})
+            </span>
+          ) : mediaStatus ? (
             <span className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
               <ImageIcon className="w-3 h-3" />
               Image AI key not configured (upload/library active)
             </span>
-          )}
+          ) : null}
           <button
             type="button"
             onClick={handleNewChat}

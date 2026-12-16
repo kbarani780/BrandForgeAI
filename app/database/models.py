@@ -407,7 +407,18 @@ class MediaAsset(Base):
     brand_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_provider: Mapped[str] = mapped_column(
+        String(50), default="local", server_default="local", nullable=False
+    )
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True, index=True)
     public_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    public_upload_status: Mapped[str] = mapped_column(
+        String(50), default="local_only", server_default="local_only", nullable=False
+    )
+    public_uploaded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mime_type: Mapped[str] = mapped_column(String(100), default="image/png", nullable=False)
     width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

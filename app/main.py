@@ -1,7 +1,7 @@
 """
 BrandForge AI — Backend Application
 FastAPI application with configurable CORS, health, status, AI-test, and brand strategy endpoints.
-Supports NVIDIA NIM (OpenAI-compatible) and OpenRouter.
+Text AI runs on NVIDIA NIM (OpenAI-compatible); images are drawn locally.
 """
 
 import os
@@ -246,48 +246,29 @@ class AIResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Helper: build an OpenAI-compatible client (NVIDIA NIM or OpenRouter).
+# Helper: build an OpenAI-compatible client for NVIDIA NIM.
 # Called lazily (only when the endpoint is hit) — never at startup.
 # ---------------------------------------------------------------------------
 
 def _get_ai_client():
     """
-    Return an openai.OpenAI client configured for NVIDIA NIM or OpenRouter.
+    Return an openai.OpenAI client configured for NVIDIA NIM.
     Raises HTTPException(503) when API key is not set.
     """
     from openai import OpenAI  # imported here to keep startup fast
 
-    api_key = (
-        os.getenv("NVIDIA_API_KEY", "").strip()
-        or os.getenv("OPENROUTER_API_KEY", "").strip()
-    )
+    api_key = os.getenv("NVIDIA_API_KEY", "").strip()
     if not api_key:
-        logger.warning("AI provider API key (NVIDIA_API_KEY / OPENROUTER_API_KEY) is not configured.")
+        logger.warning("AI provider API key (NVIDIA_API_KEY) is not configured.")
         raise HTTPException(
             status_code=503,
-            detail=(
-                "OpenRouter / NVIDIA is not configured. "
-                "Set NVIDIA_API_KEY (or OPENROUTER_API_KEY) in your .env file."
-            ),
+            detail="NVIDIA NIM is not configured. Set NVIDIA_API_KEY in your .env file.",
         )
-
-    if os.getenv("NVIDIA_API_KEY", "").strip():
-        base_url = os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip()
-    else:
-        base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
 
     return OpenAI(
         api_key=api_key,
-        base_url=base_url,
+        base_url=os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip(),
     )
-
-
-def _get_openrouter_client():
-    """
-    Return OpenAI client for NVIDIA NIM or OpenRouter.
-    Backward compatible entrypoint.
-    """
-    return _get_ai_client()
 
 
 # ---------------------------------------------------------------------------
@@ -333,30 +314,16 @@ def _register_routes(app_instance: FastAPI) -> None:
 
         nv_key_set = bool(os.getenv("NVIDIA_API_KEY", "").strip())
         nv_model_set = bool(os.getenv("NVIDIA_MODEL", "").strip())
-        or_key_set = bool(os.getenv("OPENROUTER_API_KEY", "").strip())
-        or_model_set = bool(os.getenv("OPENROUTER_MODEL", "").strip())
-
-        active_provider = "nvidia" if nv_key_set else ("openrouter" if or_key_set else "nvidia")
-        active_model = (
-            os.getenv("NVIDIA_MODEL", "").strip()
-            or os.getenv("OPENROUTER_MODEL", "").strip()
-            or None
-        )
 
         return {
             "app": APP_NAME,
             "version": APP_VERSION,
-            "active_provider": active_provider,
+            "active_provider": "nvidia",
             "nvidia": {
                 "api_key_configured": nv_key_set,
                 "model_configured": nv_model_set,
                 "base_url": os.getenv("NVIDIA_BASE_URL", DEFAULT_NVIDIA_BASE_URL).strip(),
                 "model": os.getenv("NVIDIA_MODEL", "").strip() if nv_model_set else None,
-            },
-            "openrouter": {
-                "api_key_configured": or_key_set or nv_key_set,
-                "model_configured": or_model_set or nv_model_set,
-                "model": active_model,
             },
             "instagram": get_instagram_config_status(),
         }
@@ -367,27 +334,18 @@ def _register_routes(app_instance: FastAPI) -> None:
         Send a message to the AI provider and return the model's response.
         Validates input, handles missing config, and never exposes keys.
         """
-        if os.getenv("OPENROUTER_API_KEY") and not os.getenv("NVIDIA_API_KEY"):
-            model = (
-                os.getenv("OPENROUTER_MODEL", "").strip()
-                or os.getenv("NVIDIA_MODEL", "").strip()
-            )
-        else:
-            model = (
-                os.getenv("NVIDIA_MODEL", "").strip()
-                or os.getenv("OPENROUTER_MODEL", "").strip()
-            )
+        model = os.getenv("NVIDIA_MODEL", "").strip()
         if not model:
             logger.warning("AI model identifier is not configured.")
             raise HTTPException(
                 status_code=503,
                 detail=(
                     "AI model is not configured. "
-                    "Set NVIDIA_MODEL (or OPENROUTER_MODEL) in your .env file."
+                    "Set NVIDIA_MODEL in your .env file."
                 ),
             )
 
-        client = _get_openrouter_client()
+        client = _get_ai_client()
 
         try:
             logger.info("Sending request to AI provider. Model: %s", model)

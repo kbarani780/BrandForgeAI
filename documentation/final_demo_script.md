@@ -121,4 +121,4 @@ If creating a manual draft post during the calendar walkthrough, use one of thes
 
 ### 8. Wrap-Up & Q&A Transition (`13:30 – 14:30`)
 * Return to **Dashboard** (`/`) to summarize the end-to-end flow: Strategy Synthesis -> 6 Automations -> Approval Guardrails -> Calendar Scheduling -> Manual or Eligible Automated Publishing -> Telemetry.
-* State the honest project readiness classification: **Demo Ready / Private Deployment Ready** (see [known_limitations.md](file:///C:/Users/Madhavan/Documents/BrandForgeAI/documentation/known_limitations.md)).
+* State the honest project readiness classification: **Demo Ready / Private Deployment Ready** (see [known_limitations.md](file:///E:/BrandForgeAI/documentation/known_limitations.md)).

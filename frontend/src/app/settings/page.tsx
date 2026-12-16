@@ -41,7 +41,7 @@ export default function SettingsPage() {
             </div>
             <div>
               <h3 className="text-base font-semibold text-slate-100">AI Provider & Inference</h3>
-              <p className="text-xs text-slate-400">Backend OpenRouter / NVIDIA NIM connection settings</p>
+              <p className="text-xs text-slate-400">Backend NVIDIA NIM connection settings</p>
             </div>
           </div>
 

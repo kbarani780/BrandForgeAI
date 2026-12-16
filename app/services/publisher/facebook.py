@@ -11,6 +11,12 @@ import httpx
 
 from app.database.models import ScheduledPost, SocialAccount
 from app.services.crypto import decrypt_token
+from app.services.image_generator import (
+    is_media_reachability_check_enabled,
+    is_public_https_url,
+    validate_platform_image_dimensions,
+    verify_public_media_url,
+)
 from app.services.log_security import redact_sensitive_text, sanitize_exception_message
 from app.services.publisher.base import BasePlatformPublisher, PublishResult
 
@@ -124,6 +130,8 @@ class FacebookPublisher(BasePlatformPublisher):
         post: ScheduledPost,
         account: SocialAccount,
         client: Optional[httpx.AsyncClient] = None,
+        *,
+        verify_media_reachability: Optional[bool] = None,
     ) -> PublishResult:
         can_pub, reason = self.can_publish(account)
         if not can_pub:
@@ -144,10 +152,42 @@ class FacebookPublisher(BasePlatformPublisher):
             "message": message,
         }
 
-        # If a media URL is attached, optionally add link
+        # If a media URL is attached, enforce public HTTPS URL & format/dimension compatibility
         if post.media_urls and len(post.media_urls) > 0:
             first_media = post.media_urls[0].strip()
-            if first_media.startswith("http://") or first_media.startswith("https://"):
+            if first_media and not is_public_https_url(first_media):
+                return PublishResult(
+                    success=False,
+                    error_message=(
+                        "Attached Facebook media is local-only and not reachable over public HTTPS. "
+                        "Configure MEDIA_PUBLIC_BASE_URL or attach a public HTTPS image URL."
+                    ),
+                )
+            img_meta = getattr(post, "image_metadata", None)
+            if isinstance(img_meta, dict) and isinstance(img_meta.get("dimensions"), dict):
+                dims = img_meta["dimensions"]
+                if dims.get("validated") is True and dims.get("format"):
+                    dim_ok, dim_err = validate_platform_image_dimensions(
+                        "facebook",
+                        dims.get("width"),
+                        dims.get("height"),
+                        str(dims.get("format")),
+                    )
+                    if not dim_ok:
+                        return PublishResult(success=False, error_message=dim_err or "Image dimensions are invalid for Facebook.")
+            if first_media:
+                should_probe = (
+                    verify_media_reachability
+                    if verify_media_reachability is not None
+                    else (client is None and is_media_reachability_check_enabled())
+                )
+                if should_probe:
+                    reachable, reach_err = await verify_public_media_url(first_media, client=client)
+                    if not reachable:
+                        return PublishResult(
+                            success=False,
+                            error_message=reach_err or "Attached Facebook media URL is not publicly accessible.",
+                        )
                 data["link"] = first_media
 
         async def _execute(c: httpx.AsyncClient) -> PublishResult:

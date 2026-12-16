@@ -159,6 +159,54 @@ class PublishingManager:
             logger.warning("Publishing halted for post %s (%s): %s", post.id, post.platform, err_msg)
             return PublishResult(success=False, error_message=err_msg)
 
+        if platform_key in ("instagram", "facebook"):
+            img_meta = getattr(post, "image_metadata", None)
+            if isinstance(img_meta, dict):
+                img_state = str(img_meta.get("status") or "").strip().lower()
+                img_job_state = str(img_meta.get("job_status") or "").strip().lower()
+                if img_state in ("pending", "processing") or img_job_state in ("pending", "processing"):
+                    err_msg = (
+                        "Image generation is still in progress for this post. "
+                        "Wait for the image to finish generating before publishing."
+                    )
+                    transition_post(post, ContentStatus.FAILED.value, error_message=err_msg)
+                    db.add(post)
+                    db.commit()
+                    db.refresh(post)
+                    return PublishResult(success=False, error_message=err_msg)
+                if (img_state in ("failed", "error") or img_job_state in ("failed", "error")) and not post.media_urls:
+                    err_msg = (
+                        "Post image generation failed. Retry image generation or upload a valid image "
+                        "before publishing."
+                    )
+                    transition_post(post, ContentStatus.FAILED.value, error_message=err_msg)
+                    db.add(post)
+                    db.commit()
+                    db.refresh(post)
+                    return PublishResult(success=False, error_message=err_msg)
+                hosting_state = str(img_meta.get("public_upload_status") or "").strip().lower()
+                if hosting_state == "uploading":
+                    err_msg = (
+                        "Image upload to public media hosting is still in progress. "
+                        "Wait for the public HTTPS URL before publishing."
+                    )
+                    transition_post(post, ContentStatus.FAILED.value, error_message=err_msg)
+                    db.add(post)
+                    db.commit()
+                    db.refresh(post)
+                    return PublishResult(success=False, error_message=err_msg)
+                if hosting_state == "failed" and not img_meta.get("public_https_url"):
+                    host_err = str(img_meta.get("last_sync_error") or "Public media hosting failed.").strip()
+                    err_msg = (
+                        f"Public media hosting failed ({host_err}). "
+                        "Retry public hosting upload or attach a valid public HTTPS image URL before publishing."
+                    )
+                    transition_post(post, ContentStatus.FAILED.value, error_message=err_msg)
+                    db.add(post)
+                    db.commit()
+                    db.refresh(post)
+                    return PublishResult(success=False, error_message=err_msg)
+
         # Execute publish via adapter
         try:
             result = await publisher.publish(post, account, client=client)

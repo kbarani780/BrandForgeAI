@@ -149,7 +149,7 @@ class TestTimezoneAndScheduling:
         res = client.post(
             f"/api/v1/content/posts/{post.id}/schedule",
             json={
-                "scheduled_time": "2026-12-15T15:30:00",
+                "scheduled_time": "2027-12-15T15:30:00",
                 "timezone": "Asia/Kolkata",
             },
         )
@@ -157,7 +157,7 @@ class TestTimezoneAndScheduling:
         data = res.json()
         assert data["status"] == "scheduled"
         # 15:30 IST is 10:00 UTC
-        assert "2026-12-15T10:00:00" in data["scheduled_time"]
+        assert "2027-12-15T10:00:00" in data["scheduled_time"]
 
 
 class TestBackgroundSchedulerAndRecovery:

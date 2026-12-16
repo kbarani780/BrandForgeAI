@@ -57,9 +57,15 @@ from app.services.content_generator import (
 )
 from app.services.content_lifecycle import ContentStatus, InvalidStateTransitionError, transition_post
 from app.services.image_generator import (
+    build_asset_access_urls,
+    build_pending_image_metadata,
+    extract_brand_visual_context,
     get_image_provider_status,
     get_platform_image_spec,
     image_generation_service,
+    is_image_auto_generate_enabled,
+    is_public_https_url,
+    schedule_post_image_generation,
 )
 from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.manager import publishing_manager
@@ -159,6 +165,23 @@ def _wants_pending_approval(text: str) -> bool:
         "with approval",
     )
     return any(phrase in low for phrase in explicit_phrases)
+
+
+def _wants_text_only_or_no_image(text: str) -> bool:
+    """Returns True when user explicitly requests text-only posts or disables image generation."""
+    low = (text or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:text[-\s]+only|without\s+(?:an?\s+)?images?|no\s+images?|skip\s+images?|disable\s+images?|don't\s+generate\s+(?:an?\s+)?image|do\s+not\s+generate\s+(?:an?\s+)?image)\b",
+            low,
+        )
+    )
+
+
+def _wants_force_regenerate(text: str) -> bool:
+    """Returns True when user explicitly asks to regenerate or replace an existing visual."""
+    low = (text or "").lower()
+    return bool(re.search(r"\b(?:regenerate|re-generate|replace|new\s+image|remake|redo)\b", low))
 
 
 def _extract_per_platform_count(text: str) -> int:
@@ -800,12 +823,62 @@ async def _execute_chat_turn_events(
             )
             ai_ms += call_ai_ms
 
+            text_only_requested = _wants_text_only_or_no_image(user_text)
+            attached_asset = db.get(MediaAsset, attachment_asset_id) if attachment_asset_id else None
+            img_status = get_image_provider_status()
+            auto_img_eligible = (
+                attached_asset is None
+                and not text_only_requested
+                and is_image_auto_generate_enabled()
+                and bool(img_status.get("configured"))
+            )
+            pending_jobs: List[Tuple[uuid.UUID, str, str]] = []
+
             created_posts: List[ScheduledPost] = []
             for idx, item in enumerate(gen_items):
                 plat = str(item.get("platform") or slot_specs[idx]["platform"]).lower()
                 raw_sched = item.get("scheduled_time") if explicit_schedule else None
                 if isinstance(raw_sched, str):
                     raw_sched = datetime.fromisoformat(raw_sched)
+
+                post_media_urls = list(item.get("media_urls", []))
+                post_img_meta = dict(item.get("image_metadata") or {}) if item.get("image_metadata") else None
+                if attached_asset is not None:
+                    if attached_asset.provider == "external_url" and attached_asset.public_url:
+                        chosen_url = attached_asset.public_url
+                        pub_https = chosen_url if is_public_https_url(chosen_url) else None
+                        preview_url = chosen_url
+                    else:
+                        urls = build_asset_access_urls(attached_asset.id)
+                        preview_url = urls["preview_url"] or f"/api/v1/media/{attached_asset.id}"
+                        pub_https = urls["public_https_url"]
+                        chosen_url = pub_https or preview_url
+                    spec = get_platform_image_spec(plat)
+                    post_media_urls = [chosen_url]
+                    post_img_meta = {
+                        "status": "attached",
+                        "job_status": "completed",
+                        "provider": attached_asset.provider,
+                        "asset_id": str(attached_asset.id),
+                        "preview_url": preview_url,
+                        "public_https_url": pub_https,
+                        "requires_public_https_for_auto_publish": plat in ("instagram", "facebook"),
+                        "platform_ready_for_auto_publish": bool(pub_https and is_public_https_url(pub_https)),
+                        "dimensions": {
+                            "width": attached_asset.width or spec["width"],
+                            "height": attached_asset.height or spec["height"],
+                            "aspect_ratio": spec["aspect_ratio"],
+                            "format": attached_asset.mime_type.split("/")[-1],
+                            "validated": bool(attached_asset.width and attached_asset.height),
+                        },
+                        "prompt": attached_asset.prompt or (post_img_meta or {}).get("prompt"),
+                        "message": "Attached image from chat composer.",
+                    }
+                elif text_only_requested and post_img_meta is not None:
+                    post_img_meta["status"] = "skipped"
+                    post_img_meta["job_status"] = "skipped"
+                    post_img_meta["message"] = "Text-only content requested; automatic image generation skipped."
+
                 post = ScheduledPost(
                     strategy_id=active_strategy.id if active_strategy else None,
                     brand_name=brand_name,
@@ -814,8 +887,8 @@ async def _execute_chat_turn_events(
                     content=item.get("content", ""),
                     hashtags=item.get("hashtags", []),
                     call_to_action=item.get("call_to_action"),
-                    media_urls=item.get("media_urls", []),
-                    image_metadata=item.get("image_metadata"),
+                    media_urls=post_media_urls,
+                    image_metadata=post_img_meta,
                     timezone=tz_name,
                     scheduled_time=raw_sched if explicit_schedule else None,
                     publish_mode="manual",
@@ -824,19 +897,41 @@ async def _execute_chat_turn_events(
                 )
                 db.add(post)
                 db.flush()
+                if auto_img_eligible and not post.media_urls:
+                    job_id = str(uuid.uuid4())
+                    concept = str((post_img_meta or {}).get("prompt") or "") or None
+                    post.image_metadata = build_pending_image_metadata(
+                        post=post,
+                        job_id=job_id,
+                        visual_concept=concept,
+                        brand_voice=tone,
+                    )
+                    pending_jobs.append((post.id, job_id, tone))
                 created_posts.append(post)
 
             db.commit()
             for post in created_posts:
                 db.refresh(post)
 
+            for job_post_id, job_id, voice_label in pending_jobs:
+                schedule_post_image_generation(
+                    job_post_id,
+                    job_id=job_id,
+                    brand_voice=voice_label,
+                )
+
             if created_posts:
                 ctx["focused_post_id"] = str(created_posts[0].id)
 
             status_label = "Pending Approval" if save_as_pending else "Draft"
+            img_status_note = (
+                f" Generating tailored {img_status.get('provider', 'AI').upper()} visuals in the background."
+                if pending_jobs
+                else ""
+            )
             reply_text = (
                 f"Created **{len(created_posts)} {status_label}** post(s) for **{plat_summary}** "
-                f"(Brand: **{brand_name}**). Existing posts were untouched."
+                f"(Brand: **{brand_name}**). Existing posts were untouched.{img_status_note}"
             )
             payload = {
                 "type": "post_list",
@@ -917,9 +1012,9 @@ async def _execute_chat_turn_events(
                 },
             }
             img_note = (
-                "Images generated via configured provider."
+                "Branded card images are drawn for each post."
                 if img_status["configured"]
-                else "Note: No image provider API key is configured (`IMAGE_API_KEY` unset)—Nemotron generated captions and brand visual prompts only. You can upload images or pick from Content Library after saving."
+                else "Note: Image generation is turned off (`IMAGE_PROVIDER=none`)—only captions and brand visual prompts were created. You can upload images or pick from Content Library after saving."
             )
             reply_text = (
                 f"Prepared a **{days}-day social content plan** ({len(preview_posts)} posts for {', '.join(p.title() for p in platforms)}) for "
@@ -1251,30 +1346,50 @@ async def _execute_chat_turn_events(
             payload = {"type": "error", "detail": "No target post found."}
         else:
             ctx["focused_post_id"] = str(post.id)
+            strat_ctx = extract_brand_visual_context(
+                db.get(BrandStrategy, post.strategy_id) if post.strategy_id else active_strategy
+            )
+            existing_meta = post.image_metadata if isinstance(post.image_metadata, dict) else {}
+            existing_concept = str(existing_meta.get("prompt") or "") or None
+            force_regen = _wants_force_regenerate(user_text)
+
             img_res = await image_generation_service.generate_for_post(
                 db,
                 brand_name=post.brand_name,
                 platform=post.platform,
                 topic=post.headline or post.content[:140],
-                brand_voice="Brand-Consistent Editorial",
-                strategy_id=post.strategy_id,
+                brand_voice=str(strat_ctx.get("brand_voice") or "Brand-Consistent Editorial"),
+                strategy_id=post.strategy_id or (active_strategy.id if active_strategy else None),
                 post_id=post.id,
+                target_audience=strat_ctx.get("target_audience"),
+                caption_context=post.content,
+                visual_concept=existing_concept,
+                brand_identity=strat_ctx.get("brand_identity"),
+                brand_colors=strat_ctx.get("brand_colors"),
+                campaign_context=strat_ctx.get("campaign_context"),
+                force_regenerate=force_regen,
             )
-            if img_res.status == "generated" and (img_res.public_https_url or img_res.preview_url):
-                post.media_urls = [img_res.public_https_url or img_res.preview_url]  # type: ignore[list-item]
-            post.image_metadata = img_res.to_metadata()
-            post.updated_at = datetime.now(timezone.utc)
-            db.add(post)
-            db.commit()
-            db.refresh(post)
+            if not img_res.reused_existing:
+                if img_res.status == "generated" and (img_res.public_https_url or img_res.preview_url):
+                    post.media_urls = [img_res.public_https_url or img_res.preview_url]  # type: ignore[list-item]
+                post.image_metadata = img_res.to_metadata()
+                post.updated_at = datetime.now(timezone.utc)
+                db.add(post)
+                db.commit()
+                db.refresh(post)
 
             if img_res.status == "generated":
                 reply_text = f"Generated and attached visual for **{post.platform.title()}** post ({img_res.dimensions.get('width')}x{img_res.dimensions.get('height')})."
+            elif img_res.reused_existing:
+                reply_text = (
+                    f"This **{post.platform.title()}** post already has a visual attached. "
+                    "Click **Regenerate** or ask me to regenerate the image if you want a new version."
+                )
             else:
                 reply_text = (
                     f"{img_res.message}\n\n"
                     f"**Recommended spec for {post.platform.title()}:** `{img_res.dimensions.get('width')}x{img_res.dimensions.get('height')}` ({img_res.dimensions.get('aspect_ratio')}).\n"
-                    "Use the **Upload Image** button or pick an existing asset from your **Content Library** below."
+                    "Use **Retry Generation**, **Upload Image**, or pick an asset from your **Content Library** below."
                 )
             payload = {
                 "type": "image_generation_result",
@@ -1509,8 +1624,13 @@ async def execute_confirmed_action(
             ContentStatus.PENDING_APPROVAL.value if save_pending else ContentStatus.DRAFT.value
         )
         target_label = "Pending Approval" if save_pending else "Drafts"
+        img_status = get_image_provider_status()
+        auto_img = is_image_auto_generate_enabled() and bool(img_status.get("configured"))
+        batch_jobs: List[Tuple[uuid.UUID, str]] = []
+        created_batch_posts: List[ScheduledPost] = []
         for item in data.get("posts", []):
             sched_dt = datetime.fromisoformat(item["scheduled_time"])
+            item_meta = dict(item.get("image_metadata") or {}) if item.get("image_metadata") else None
             post = ScheduledPost(
                 strategy_id=uuid.UUID(item["strategy_id"]) if item.get("strategy_id") else None,
                 brand_name=item["brand_name"],
@@ -1520,7 +1640,7 @@ async def execute_confirmed_action(
                 hashtags=item.get("hashtags", []),
                 call_to_action=item.get("call_to_action"),
                 media_urls=item.get("media_urls", []),
-                image_metadata=item.get("image_metadata"),
+                image_metadata=item_meta,
                 timezone=item.get("timezone"),
                 scheduled_time=sched_dt,
                 publish_mode=item.get("publish_mode", "manual"),
@@ -1529,8 +1649,21 @@ async def execute_confirmed_action(
             )
             db.add(post)
             db.flush()
-            saved_cards.append(_serialize_post_card(post))
+            if auto_img and not post.media_urls:
+                job_id = str(uuid.uuid4())
+                post.image_metadata = build_pending_image_metadata(
+                    post=post,
+                    job_id=job_id,
+                    visual_concept=str((item_meta or {}).get("prompt") or "") or None,
+                )
+                batch_jobs.append((post.id, job_id))
+            created_batch_posts.append(post)
         db.commit()
+        for post in created_batch_posts:
+            db.refresh(post)
+            saved_cards.append(_serialize_post_card(post))
+        for job_post_id, job_id in batch_jobs:
+            schedule_post_image_generation(job_post_id, job_id=job_id)
         if saved_cards:
             new_ctx["focused_post_id"] = saved_cards[0]["id"]
         return (

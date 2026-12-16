@@ -24,6 +24,8 @@ import {
   MediaAsset,
   MediaGenerateResponse,
   MediaProviderStatus,
+  PostImageStatusResponse,
+  PostImproveResponse,
   ScheduledPost,
   SocialAccount,
   StrategyFilterParams,
@@ -453,6 +455,21 @@ export async function retryFailedPost(id: string): Promise<ScheduledPost> {
   });
 }
 
+export async function improvePostContent(
+  id: string,
+  payload?: {
+    focus?: string;
+    brand_voice?: string;
+    custom_instruction?: string;
+    apply_changes?: boolean;
+  }
+): Promise<PostImproveResponse> {
+  return apiFetch<PostImproveResponse>(`/api/v1/content/posts/${id}/improve`, {
+    method: 'POST',
+    body: JSON.stringify(payload || { focus: 'all', apply_changes: false }),
+  });
+}
+
 export async function getContentStats(): Promise<ContentStats> {
   return apiFetch<ContentStats>('/api/v1/content/stats', {
     method: 'GET',
@@ -609,12 +626,46 @@ export async function generateMediaAsset(payload: {
   topic: string;
   brand_voice?: string;
   visual_style?: string;
+  caption_context?: string;
+  visual_concept?: string;
+  aspect_variant?: string;
   strategy_id?: string;
   post_id?: string;
+  force_regenerate?: boolean;
+  async_mode?: boolean;
 }): Promise<MediaGenerateResponse> {
   return apiFetch<MediaGenerateResponse>('/api/v1/media/generate', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function generatePostImage(
+  postId: string,
+  payload?: {
+    prompt_override?: string;
+    modification_request?: string;
+    visual_style?: string;
+    aspect_variant?: string;
+    force_regenerate?: boolean;
+    async_mode?: boolean;
+  }
+): Promise<MediaGenerateResponse> {
+  return apiFetch<MediaGenerateResponse>(`/api/v1/media/posts/${postId}/generate`, {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function getPostImageStatus(postId: string): Promise<PostImageStatusResponse> {
+  return apiFetch<PostImageStatusResponse>(`/api/v1/media/posts/${postId}/image-status`, {
+    method: 'GET',
+  });
+}
+
+export async function removePostImage(postId: string): Promise<PostImageStatusResponse> {
+  return apiFetch<PostImageStatusResponse>(`/api/v1/media/posts/${postId}/image`, {
+    method: 'DELETE',
   });
 }
 
@@ -627,6 +678,12 @@ export async function attachMediaToPost(assetId: string, postId: string): Promis
 export async function deleteMediaAsset(assetId: string): Promise<{ message: string; id: string }> {
   return apiFetch<{ message: string; id: string }>(`/api/v1/media/${assetId}`, {
     method: 'DELETE',
+  });
+}
+
+export async function syncMediaAssetToPublic(assetId: string): Promise<MediaAsset> {
+  return apiFetch<MediaAsset>(`/api/v1/media/${assetId}/sync-public`, {
+    method: 'POST',
   });
 }
 

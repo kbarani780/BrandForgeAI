@@ -15,11 +15,19 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
-from app.database.models import Automation, AutomationExecution, ScheduledPost
-from app.services.content_generator import generate_fallback_posts
+from app.database.models import Automation, AutomationExecution, BrandStrategy, ScheduledPost
+from app.services.content_engine import build_post, extract_brand_knowledge, weekly_plan
+from app.services.content_generator import _build_default_image_metadata, generate_fallback_posts
+from app.services.image_generator import (
+    build_pending_image_metadata,
+    get_image_provider_status,
+    is_image_auto_generate_enabled,
+    schedule_post_image_generation,
+)
 from app.services.linkedin_oauth import is_linkedin_manual_mode
 
 logger = logging.getLogger(__name__)
@@ -230,6 +238,7 @@ def execute_automation(
             execution.status = "success"
             execution.completed_at = datetime.now(timezone.utc)
             execution.logs.append("Automation reached configured end_date; marked completed without extra posts.")
+            flag_modified(execution, "logs")
             db.add(automation)
             db.commit()
             db.refresh(execution)
@@ -261,14 +270,53 @@ def execute_automation(
 
             linkedin_manual = is_linkedin_manual_mode()
             auto_publish_mode = (getattr(automation, "publish_mode", "manual") or "manual").strip().lower()
+            img_status = get_image_provider_status()
+            auto_img_eligible = is_image_auto_generate_enabled() and bool(img_status.get("configured"))
+            pending_image_jobs: List[Tuple[uuid.UUID, str, str]] = []
+
+            strategy = db.get(BrandStrategy, automation.strategy_id) if automation.strategy_id else None
+            knowledge = extract_brand_knowledge(strategy, automation)
+            execution.logs.append(
+                f"Content source: {'saved brand strategy' if knowledge.from_strategy else 'generic templates (no strategy linked)'}; "
+                f"platforms={target_platforms}; posts_per_day={posts_per_day}; day={target_local_day.isoformat()}."
+            )
 
             for post_platform in target_platforms:
-                generated_items = generate_fallback_posts(
-                    automation,
-                    count=posts_per_day,
-                    platform_override=post_platform,
-                    scheduled_times=slot_times,
+                start_index = int(
+                    db.scalar(
+                        select(func.count(ScheduledPost.id)).where(
+                            ScheduledPost.automation_id == automation.id,
+                            ScheduledPost.platform == post_platform,
+                        )
+                    )
+                    or 0
                 )
+                if knowledge.from_strategy:
+                    generated_items = []
+                    for slot_i in range(posts_per_day):
+                        built = build_post(
+                            knowledge,
+                            platform=post_platform,
+                            index=start_index + slot_i,
+                            preferences=list(automation.hashtag_preferences or []),
+                            scheduled_at=slot_times[slot_i] if slot_i < len(slot_times) else None,
+                        )
+                        img_meta = _build_default_image_metadata(
+                            brand_name=automation.brand_name,
+                            platform=post_platform,
+                            topic=built["headline"],
+                            brand_voice=automation.brand_voice,
+                        )
+                        img_meta["card"] = built.pop("card")
+                        built["image_metadata"] = img_meta
+                        generated_items.append(built)
+                else:
+                    generated_items = generate_fallback_posts(
+                        automation,
+                        count=posts_per_day,
+                        platform_override=post_platform,
+                        scheduled_times=slot_times,
+                    )
 
                 for slot_idx, item in enumerate(generated_items):
                     if execution_type == "scheduled":
@@ -313,7 +361,23 @@ def execute_automation(
                         approval_status="pending" if is_pending else "approved",
                     )
                     db.add(post)
+                    db.flush()
+                    if auto_img_eligible and not post.media_urls:
+                        job_id = str(uuid.uuid4())
+                        post.image_metadata = build_pending_image_metadata(
+                            post=post,
+                            job_id=job_id,
+                            visual_concept=str((item.get("image_metadata") or {}).get("prompt") or "") or None,
+                            brand_voice=automation.brand_voice,
+                        )
+                        pending_image_jobs.append((post.id, job_id, automation.brand_voice))
                     items_count += 1
+                    eng = item.get("engine") or {}
+                    execution.logs.append(
+                        f"Created {post_platform} post for slot {slot_idx + 1} "
+                        f"(pillar='{eng.get('pillar', '-')}', format='{eng.get('format', 'template')}', "
+                        f"status={post.status}, scheduled={post.scheduled_time.isoformat() if post.scheduled_time else 'unscheduled'})."
+                    )
 
             execution.logs.append(
                 f"Generated {items_count} post(s) across {target_platforms} "
@@ -327,16 +391,38 @@ def execute_automation(
                 ScheduledPost.status == "pending_approval",
             )
             pending_posts = list(db.execute(stmt).scalars().all())
+            pending_posts.sort(key=lambda p: (p.scheduled_time is None, p.scheduled_time or now))
             items_count = len(pending_posts)
-            execution.logs.append(
-                f"Editorial check scanned {items_count} pending posts."
-            )
+            approval_details = [
+                {
+                    "id": str(p.id),
+                    "platform": p.platform,
+                    "headline": p.headline,
+                    "scheduled_time": p.scheduled_time.isoformat() if p.scheduled_time else None,
+                }
+                for p in pending_posts[:25]
+            ]
+            execution.logs.append(f"Editorial check found {items_count} post(s) waiting for approval.")
+            for entry in approval_details[:10]:
+                execution.logs.append(
+                    f"Pending: {entry['platform']} — {entry['headline'] or '(no headline)'} "
+                    f"(scheduled {entry['scheduled_time'] or 'not set'})."
+                )
 
         elif platform_key == "planning":
             items_count = 7
-            execution.logs.append(
-                "Weekly strategic plan synthesized. Content pillars allocated across 7 days."
+            plan_strategy = db.get(BrandStrategy, automation.strategy_id) if automation.strategy_id else None
+            plan_knowledge = extract_brand_knowledge(plan_strategy, automation)
+            plan_platforms = [p for p in get_automation_target_platforms(automation) if p in ("linkedin", "instagram", "facebook")] or ["linkedin"]
+            plan_base = int(
+                db.scalar(select(func.count(ScheduledPost.id)).where(ScheduledPost.automation_id == automation.id)) or 0
             )
+            plan_rows = weekly_plan(plan_knowledge, plan_platforms, plan_base)
+            for row in plan_rows:
+                execution.logs.append(
+                    f"{row['day']}: " + "; ".join(f"{i['platform']} {i['format']} on '{i['pillar']}'" for i in row["items"])
+                )
+            execution.logs.append("Weekly content plan built from the brand strategy pillars (7 days).")
 
         # Advance schedule cleanly and reset retry count on success
         automation.last_executed_at = now
@@ -353,11 +439,23 @@ def execute_automation(
             "skipped_duplicates": skipped_duplicates,
             "next_execution_at": next_run.isoformat() if next_run else None,
         }
+        if platform_key == "planning":
+            execution.details["weekly_plan"] = plan_rows
+        elif platform_key == "approval":
+            execution.details["pending_posts"] = approval_details
         execution.completed_at = datetime.now(timezone.utc)
         execution.logs.append("Automation execution completed successfully.")
+        flag_modified(execution, "logs")  # in-place list appends are not tracked by SQLAlchemy
 
         db.commit()
         db.refresh(execution)
+        if "pending_image_jobs" in locals():
+            for job_post_id, job_id, voice_label in pending_image_jobs:
+                schedule_post_image_generation(
+                    job_post_id,
+                    job_id=job_id,
+                    brand_voice=voice_label,
+                )
         logger.info("Automation %s executed successfully. Items generated: %d", automation.id, items_count)
         return execution
 

@@ -18,6 +18,12 @@ import httpx
 
 from app.database.models import ScheduledPost, SocialAccount
 from app.services.crypto import decrypt_token
+from app.services.image_generator import (
+    is_media_reachability_check_enabled,
+    is_public_https_url,
+    validate_platform_image_dimensions,
+    verify_public_media_url,
+)
 from app.services.log_security import redact_sensitive_text, sanitize_exception_message
 from app.services.publisher.base import BasePlatformPublisher, PublishResult
 
@@ -270,6 +276,7 @@ class InstagramPublisher(BasePlatformPublisher):
         *,
         poll_interval_seconds: Optional[float] = None,
         poll_timeout_seconds: Optional[float] = None,
+        verify_media_reachability: Optional[bool] = None,
     ) -> PublishResult:
         can_pub, reason = self.can_publish(account)
         if not can_pub:
@@ -281,21 +288,48 @@ class InstagramPublisher(BasePlatformPublisher):
             logger.error("Failed to decrypt Instagram token: %s", sanitize_exception_message(exc))
             return PublishResult(success=False, error_message="Decryption error: invalid access token.")
 
-        # Validate Media Requirements
+        # Validate Media Requirements (public non-localhost HTTPS URL + image format/dimensions when recorded)
         media_url = None
         if post.media_urls and len(post.media_urls) > 0:
             candidate = post.media_urls[0].strip()
-            if candidate.startswith("http://") or candidate.startswith("https://"):
+            if is_public_https_url(candidate):
                 media_url = candidate
 
         if not media_url:
             return PublishResult(
                 success=False,
                 error_message=(
-                    "Instagram requires a publicly accessible HTTP/HTTPS image URL to publish. "
-                    "Please attach a valid media URL to this post."
+                    "Instagram requires a publicly accessible HTTP/HTTPS image URL "
+                    "(non-localhost, non-private public HTTPS required for Meta crawlers). "
+                    "Configure R2 public media hosting, MEDIA_PUBLIC_BASE_URL, or attach a valid public HTTPS image URL."
                 ),
             )
+
+        should_probe = (
+            verify_media_reachability
+            if verify_media_reachability is not None
+            else (client is None and is_media_reachability_check_enabled())
+        )
+        if should_probe:
+            reachable, reach_err = await verify_public_media_url(media_url, client=client)
+            if not reachable:
+                return PublishResult(
+                    success=False,
+                    error_message=reach_err or "Attached Instagram media URL is not publicly accessible.",
+                )
+
+        img_meta = getattr(post, "image_metadata", None)
+        if isinstance(img_meta, dict) and isinstance(img_meta.get("dimensions"), dict):
+            dims = img_meta["dimensions"]
+            if dims.get("validated") is True and dims.get("format"):
+                dim_ok, dim_err = validate_platform_image_dimensions(
+                    "instagram",
+                    dims.get("width"),
+                    dims.get("height"),
+                    str(dims.get("format")),
+                )
+                if not dim_ok:
+                    return PublishResult(success=False, error_message=dim_err or "Image dimensions are invalid for Instagram.")
 
         caption = self.format_caption(post)
         user_id = account.account_id
@@ -355,12 +389,23 @@ class InstagramPublisher(BasePlatformPublisher):
                 publish_payload = {
                     "creation_id": str(creation_id),
                 }
-                p_resp = await c.post(
-                    publish_url,
-                    data=publish_payload,
-                    headers=auth_headers,
-                    timeout=25.0,
-                )
+                try:
+                    p_resp = await c.post(
+                        publish_url,
+                        data=publish_payload,
+                        headers=auth_headers,
+                        timeout=25.0,
+                    )
+                except (httpx.TimeoutException, httpx.RequestError) as exc:
+                    safe_err = sanitize_exception_message(exc)
+                    logger.error("Uncertain Instagram media_publish result: %s", safe_err)
+                    return PublishResult(
+                        success=False,
+                        error_message=(
+                            "Instagram publish status is uncertain due to a network timeout or connection error "
+                            f"({safe_err}). Check your Instagram account before retrying to avoid duplicate posts."
+                        ),
+                    )
                 if not p_resp.is_success:
                     err_msg = _extract_meta_error_message(p_resp)
                     return PublishResult(

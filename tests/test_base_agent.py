@@ -162,7 +162,7 @@ class TestBaseAgentConfiguration:
 
         env_without_keys = {
             k: v for k, v in os.environ.items()
-            if k not in ("NVIDIA_API_KEY", "OPENROUTER_API_KEY")
+            if k not in ("NVIDIA_API_KEY",)
         }
         with patch.dict(os.environ, env_without_keys, clear=True):
             with pytest.raises(AgentConfigurationError) as exc_info:
@@ -179,7 +179,7 @@ class TestBaseAgentConfiguration:
 
         env_without_models = {
             k: v for k, v in os.environ.items()
-            if k not in ("NVIDIA_MODEL", "OPENROUTER_MODEL")
+            if k not in ("NVIDIA_MODEL",)
         }
         with patch.dict(os.environ, env_without_models, clear=True):
             with pytest.raises(AgentConfigurationError) as exc_info:

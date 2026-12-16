@@ -42,7 +42,7 @@ Reference template: [.env.render.example](../.env.render.example). Never commit 
 
 | Variable | Web Service | Worker | Required | Description |
 |---|---|---|---|---|
-| `NVIDIA_API_KEY` | `sync: false` | `sync: false` | Yes (for AI) | NVIDIA NIM API credential (or `OPENROUTER_API_KEY`). Stored in Render secret store only. |
+| `NVIDIA_API_KEY` | `sync: false` | `sync: false` | Yes (for AI) | NVIDIA NIM API credential. Stored in Render secret store only. |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | Same | Yes | OpenAI-compatible AI endpoint base URL. |
 | `NVIDIA_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Same | Yes | Model identifier used by strategy & content agents. |
 

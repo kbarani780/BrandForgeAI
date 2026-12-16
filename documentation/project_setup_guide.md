@@ -9,7 +9,7 @@
 
 1. **Docker Desktop for Windows** (Docker Engine 24+ and Docker Compose v2.20+, WSL 2 backend enabled).
 2. **PowerShell 5.1+** (built into Windows 10/11) or Windows Terminal.
-3. **NVIDIA NIM API Key** from [build.nvidia.com](https://build.nvidia.com/) (or an OpenRouter API Key).
+3. **NVIDIA NIM API Key** from [build.nvidia.com](https://build.nvidia.com/).
 4. *(Optional for running local automated tests / frontend build outside containers)*:
    - **Python 3.12** with project virtual environment `.venv` (`pip install -r requirements.txt`)
    - **Node.js 20 LTS** and npm (`cd frontend && npm install`)
@@ -18,7 +18,7 @@
 
 ## 2. Environment Configuration (`.env`)
 
-All runtime secrets live only in the project-root `.env` file (`C:\Users\Madhavan\Documents\BrandForgeAI\.env`), which is excluded from Git (`.gitignore`) and Docker build contexts (`.dockerignore`). **Never hardcode or share real keys.**
+All runtime secrets live only in the project-root `.env` file (`E:\BrandForgeAI\.env`), which is excluded from Git (`.gitignore`) and Docker build contexts (`.dockerignore`). **Never hardcode or share real keys.**
 
 1. Copy the template if `.env` does not exist yet:
    ```powershell
@@ -39,7 +39,7 @@ All runtime secrets live only in the project-root `.env` file (`C:\Users\Madhava
 
 ## 3. Starting & Stopping with Docker Compose
 
-Open PowerShell in `C:\Users\Madhavan\Documents\BrandForgeAI`:
+Open PowerShell in `E:\BrandForgeAI`:
 
 ### Build & Start All Services
 ```powershell
@@ -118,7 +118,7 @@ docker compose down
   Expected head revision: `c4e8a91d2b10 (head)`.
 
 ### C. NVIDIA NIM API Errors
-* **HTTP `503` (`OpenRouter / NVIDIA is not configured`):** Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` in `.env` and recreate the backend (`docker compose up -d backend`). Confirm `GET http://localhost:8000/api/v1/status` reports `"api_key_configured": true`.
+* **HTTP `503` (`NVIDIA NIM is not configured`):** Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` in `.env` and recreate the backend (`docker compose up -d backend`). Confirm `GET http://localhost:8000/api/v1/status` reports `"api_key_configured": true`.
 * **HTTP `502` (`upstream provider or validation error`):** Check internet connectivity from Docker (`docker logs --tail 30 backend`), verify `NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, or check NVIDIA NIM key quota/validity.
 
 ### D. Instagram OAuth / Frontend Connectivity

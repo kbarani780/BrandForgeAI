@@ -34,3 +34,11 @@ frontend/
 scratch/
 tests/
 brand_strategy_report.json
+
+# Local backups and database dumps must never be copied into an image
+backups/
+uploads/
+*.sql
+*.bak
+*.dump
+documentation/

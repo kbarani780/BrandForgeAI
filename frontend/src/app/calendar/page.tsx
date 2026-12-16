@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -34,21 +34,28 @@ import {
   Zap,
 } from "lucide-react";
 import { Header } from "@/components/Header";
+import { PostImagePanel } from "@/components/PostImagePanel";
 import {
   approveScheduledPost,
+  attachMediaToPost,
   confirmManualPublish,
   createScheduledPost,
   deleteScheduledPost,
   getLinkedInStatus,
+  getMediaProviderStatus,
+  improvePostContent,
+  listMediaAssets,
   listScheduledPosts,
   prepareManualPublish,
   publishScheduledPost,
   rejectScheduledPost,
+  resolveMediaPreviewUrl,
   retryFailedPost,
   schedulePost,
   updateScheduledPost,
+  uploadMediaAsset,
 } from "@/lib/api";
-import { ScheduledPost } from "@/types";
+import { MediaAsset, MediaProviderStatus, PostImageStatusResponse, ScheduledPost } from "@/types";
 
 type ViewMode = "month" | "week" | "list";
 
@@ -95,6 +102,7 @@ function getISTDateKey(utcIsoString: string | Date | null | undefined): string {
 function toISTInputDatetime(utcIsoString: string | Date | null | undefined): string {
   if (!utcIsoString) return "";
   const d = typeof utcIsoString === "string" ? new Date(utcIsoString) : utcIsoString;
+  if (Number.isNaN(d.getTime())) return "";
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: IST_TIMEZONE,
     year: "numeric",
@@ -102,10 +110,21 @@ function toISTInputDatetime(utcIsoString: string | Date | null | undefined): str
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(d);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}`;
+}
+
+function parseISTInputToISO(localStr: string | null | undefined): string | null {
+  if (!localStr || !localStr.trim()) return null;
+  const trimmed = localStr.trim();
+  const isoWithOffset = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+    ? `${trimmed.length === 16 ? `${trimmed}:00` : trimmed}+05:30`
+    : trimmed;
+  const parsed = new Date(isoWithOffset);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
 }
 
 export default function CalendarPage() {
@@ -136,11 +155,17 @@ export default function CalendarPage() {
   const [reschedulingPost, setReschedulingPost] = useState<ScheduledPost | null>(null);
   const [newScheduleDateTime, setNewScheduleDateTime] = useState("");
   const [rescheduleSaving, setRescheduleSaving] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
 
   // Create / Edit Modal
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<Partial<ScheduledPost> | null>(null);
+  const [editorOriginalStatus, setEditorOriginalStatus] = useState<string | null>(null);
   const [editorSaving, setEditorSaving] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [improveFocus, setImproveFocus] = useState<"all" | "grammar" | "clarity" | "engagement" | "brand_voice">("all");
+  const [improvingContent, setImprovingContent] = useState(false);
+  const [improveSummary, setImproveSummary] = useState<string | null>(null);
 
   // Manual Publishing Confirmation Modal
   const [manualConfirmPost, setManualConfirmPost] = useState<ScheduledPost | null>(null);
@@ -149,6 +174,11 @@ export default function CalendarPage() {
   const [manualPublishing, setManualPublishing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [linkedinManualMode, setLinkedinManualMode] = useState(true);
+  const [mediaStatus, setMediaStatus] = useState<MediaProviderStatus | null>(null);
+  const [calendarLibraryPostId, setCalendarLibraryPostId] = useState<string | null>(null);
+  const [calendarLibraryAssets, setCalendarLibraryAssets] = useState<MediaAsset[]>([]);
+  const calendarImageUploadRef = useRef<HTMLInputElement | null>(null);
+  const [calendarUploadTargetPostId, setCalendarUploadTargetPostId] = useState<string | null>(null);
 
   const isLinkedInManualPost = (post: { platform?: string; publish_mode?: string }) => {
     const plat = (post.platform || "").toLowerCase();
@@ -159,7 +189,125 @@ export default function CalendarPage() {
     getLinkedInStatus()
       .then((res) => setLinkedinManualMode(res.manual_mode ?? true))
       .catch(() => setLinkedinManualMode(true));
+    getMediaProviderStatus()
+      .then((res) => setMediaStatus(res))
+      .catch(() => setMediaStatus(null));
   }, []);
+
+  const syncUpdatedPostImage = useCallback((postId: string, updated: PostImageStatusResponse) => {
+    const patchPost = (item: ScheduledPost): ScheduledPost => {
+      if (item.id !== postId) return item;
+      return {
+        ...item,
+        media_urls: updated.media_urls,
+        image_metadata: {
+          ...(item.image_metadata || {}),
+          status: updated.status,
+          job_status: updated.job_status,
+          job_id: updated.job_id,
+          provider: updated.provider,
+          model: updated.model,
+          error_code: updated.error_code,
+          preview_url: updated.preview_url,
+          public_https_url: updated.public_https_url,
+          platform_ready_for_auto_publish: updated.platform_ready_for_auto_publish,
+          dimensions: updated.dimensions,
+          prompt: updated.prompt,
+          message: updated.message,
+        },
+      };
+    };
+    setPosts((prev) => prev.map(patchPost));
+    setSelectedPost((prev) => (prev && prev.id === postId ? patchPost(prev) : prev));
+  }, []);
+
+  const handleCalendarImageUpload = async (file: File, postId: string) => {
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read file."));
+        reader.readAsDataURL(file);
+      });
+      const target = posts.find((p) => p.id === postId) || selectedPost;
+      const asset = await uploadMediaAsset({
+        filename: file.name,
+        mime_type: file.type || "image/png",
+        data_base64: dataUrl,
+        brand_name: target?.brand_name,
+        platform_target: target?.platform,
+        strategy_id: target?.strategy_id || undefined,
+        post_id: postId,
+      });
+      const chosenUrl = asset.public_https_url || asset.preview_url;
+      syncUpdatedPostImage(postId, {
+        post_id: postId,
+        platform: target?.platform || "instagram",
+        status: "attached",
+        job_status: "completed",
+        provider: asset.provider,
+        preview_url: asset.preview_url,
+        public_https_url: asset.public_https_url,
+        platform_ready_for_auto_publish: Boolean(asset.public_https_url),
+        dimensions: {
+          width: asset.width || undefined,
+          height: asset.height || undefined,
+          format: asset.mime_type.split("/")[1],
+          validated: Boolean(asset.width && asset.height),
+        },
+        prompt: asset.prompt,
+        message: "Custom image uploaded and attached.",
+        media_urls: [chosenUrl],
+      });
+      setNotification("Image uploaded and attached to post.");
+      setTimeout(() => setNotification(null), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Image upload failed.");
+    }
+  };
+
+  const openCalendarLibrary = async (postId: string) => {
+    setCalendarLibraryPostId(postId);
+    try {
+      const list = await listMediaAssets();
+      setCalendarLibraryAssets(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load Content Library.");
+    }
+  };
+
+  const attachCalendarLibraryAsset = async (assetId: string) => {
+    if (!calendarLibraryPostId) return;
+    const postId = calendarLibraryPostId;
+    try {
+      const asset = await attachMediaToPost(assetId, postId);
+      setCalendarLibraryPostId(null);
+      const chosenUrl = asset.public_https_url || asset.preview_url;
+      syncUpdatedPostImage(postId, {
+        post_id: postId,
+        platform: selectedPost?.platform || "instagram",
+        status: "attached",
+        job_status: "completed",
+        provider: asset.provider,
+        preview_url: asset.preview_url,
+        public_https_url: asset.public_https_url,
+        platform_ready_for_auto_publish: Boolean(asset.public_https_url),
+        dimensions: {
+          width: asset.width || undefined,
+          height: asset.height || undefined,
+          format: asset.mime_type.split("/")[1],
+          validated: Boolean(asset.width && asset.height),
+        },
+        prompt: asset.prompt,
+        message: "Asset attached from Content Library.",
+        media_urls: [chosenUrl],
+      });
+      setNotification("Image attached from Content Library.");
+      setTimeout(() => setNotification(null), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not attach media asset.");
+    }
+  };
 
   const formatPostCopyText = (post: ScheduledPost) => {
     const parts: string[] = [];
@@ -356,23 +504,42 @@ export default function CalendarPage() {
 
   // Handle post reschedule
   const openRescheduleModal = (post: ScheduledPost) => {
+    setRescheduleError(null);
     setReschedulingPost(post);
-    setNewScheduleDateTime(toISTInputDatetime(post.scheduled_time));
+    const defaultDt = post.scheduled_time
+      ? toISTInputDatetime(post.scheduled_time)
+      : toISTInputDatetime(new Date(Date.now() + 60 * 60 * 1000));
+    setNewScheduleDateTime(defaultDt);
   };
 
   const handleSaveReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reschedulingPost || !newScheduleDateTime) return;
+    if (!reschedulingPost || rescheduleSaving) return;
+    setRescheduleError(null);
+
+    const parsedIso = parseISTInputToISO(newScheduleDateTime);
+    if (!parsedIso) {
+      setRescheduleError("Please select a valid date and time.");
+      return;
+    }
+    if (new Date(parsedIso).getTime() < Date.now() - 120_000) {
+      setRescheduleError("Scheduled time must be in the future (Asia/Kolkata).");
+      return;
+    }
+
     setRescheduleSaving(true);
     try {
-      const updated = await schedulePost(reschedulingPost.id, newScheduleDateTime, "Asia/Kolkata");
+      const updated = await schedulePost(reschedulingPost.id, newScheduleDateTime, IST_TIMEZONE);
       setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       if (selectedPost?.id === updated.id) setSelectedPost(updated);
       setReschedulingPost(null);
-      setNotification(`Post rescheduled successfully.`);
-      setTimeout(() => setNotification(null), 3000);
+      setNotification(`Post rescheduled to ${formatISTDateTime(updated.scheduled_time)} IST.`);
+      setTimeout(() => setNotification(null), 4000);
+      loadPosts();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to reschedule post.");
+      const msg = err instanceof Error ? err.message : "Failed to reschedule post.";
+      setRescheduleError(msg);
+      setError(msg);
     } finally {
       setRescheduleSaving(false);
     }
@@ -397,6 +564,9 @@ export default function CalendarPage() {
     if (!defaultDate) nextDate.setDate(nextDate.getDate() + 1);
     nextDate.setHours(10, 0, 0, 0);
 
+    setEditorError(null);
+    setImproveSummary(null);
+    setEditorOriginalStatus(null);
     setEditingPost({
       brand_name: "BrandForge AI",
       platform: "linkedin",
@@ -413,6 +583,9 @@ export default function CalendarPage() {
   };
 
   const openEditModal = (post: ScheduledPost) => {
+    setEditorError(null);
+    setImproveSummary(null);
+    setEditorOriginalStatus(post.status);
     setEditingPost({
       ...post,
       scheduled_time: toISTInputDatetime(post.scheduled_time),
@@ -420,90 +593,201 @@ export default function CalendarPage() {
     setIsEditorOpen(true);
   };
 
+  const handleImproveInEditor = async () => {
+    if (!editingPost?.id || improvingContent) return;
+    setImprovingContent(true);
+    setEditorError(null);
+    setImproveSummary(null);
+    try {
+      const improved = await improvePostContent(editingPost.id, {
+        focus: improveFocus,
+        apply_changes: false,
+      });
+      setEditingPost((prev) =>
+        prev
+          ? {
+              ...prev,
+              headline: improved.headline ?? prev.headline,
+              content: improved.content,
+              hashtags: improved.hashtags,
+              call_to_action: improved.call_to_action ?? prev.call_to_action,
+            }
+          : prev
+      );
+      setImproveSummary(improved.summary);
+    } catch (err: unknown) {
+      setEditorError(err instanceof Error ? err.message : "Failed to improve content with AI.");
+    } finally {
+      setImprovingContent(false);
+    }
+  };
+
   const handleSaveEditor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPost) return;
+    if (!editingPost || editorSaving) return;
+    setEditorError(null);
+
+    const parsedIso = editingPost.scheduled_time
+      ? parseISTInputToISO(editingPost.scheduled_time)
+      : null;
+
+    if (editingPost.status === "scheduled" && !parsedIso) {
+      setEditorError("A scheduled post requires a valid future date and time (Asia/Kolkata).");
+      return;
+    }
+    if (editingPost.status === "scheduled" && parsedIso && new Date(parsedIso).getTime() < Date.now() - 120_000) {
+      setEditorError("Scheduled time must be in the future (Asia/Kolkata).");
+      return;
+    }
+
     setEditorSaving(true);
     try {
       if (editingPost.id) {
-        const updated = await updateScheduledPost(editingPost.id, {
-          ...editingPost,
-          scheduled_time: new Date(editingPost.scheduled_time || "").toISOString(),
-        });
+        const updatePayload: Partial<ScheduledPost> = {
+          platform: editingPost.platform,
+          headline: editingPost.headline || null,
+          content: editingPost.content,
+          hashtags: editingPost.hashtags || [],
+          call_to_action: editingPost.call_to_action || null,
+          timezone: IST_TIMEZONE,
+          scheduled_time: parsedIso,
+          publish_mode: editingPost.publish_mode,
+        };
+        if (editingPost.status && editingPost.status !== editorOriginalStatus) {
+          updatePayload.status = editingPost.status;
+        }
+        const updated = await updateScheduledPost(editingPost.id, updatePayload);
         setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         if (selectedPost?.id === updated.id) setSelectedPost(updated);
         setNotification("Post updated successfully.");
       } else {
         const created = await createScheduledPost({
-          ...editingPost,
-          scheduled_time: new Date(editingPost.scheduled_time || "").toISOString(),
+          brand_name: editingPost.brand_name || "BrandForge AI",
+          platform: editingPost.platform || "linkedin",
+          headline: editingPost.headline || null,
+          content: editingPost.content || "",
+          hashtags: editingPost.hashtags || [],
+          call_to_action: editingPost.call_to_action || null,
+          timezone: IST_TIMEZONE,
+          scheduled_time: parsedIso,
+          publish_mode: editingPost.publish_mode || "auto",
+          status: editingPost.status || "scheduled",
+          approval_status: editingPost.approval_status || "approved",
         });
         setPosts((prev) => [created, ...prev]);
-        setNotification("New post scheduled successfully.");
+        setNotification("New post created successfully.");
       }
       setIsEditorOpen(false);
       setEditingPost(null);
       setTimeout(() => setNotification(null), 3000);
+      loadPosts();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to save post.");
+      const msg = err instanceof Error ? err.message : "Failed to save post.";
+      setEditorError(msg);
+      setError(msg);
     } finally {
       setEditorSaving(false);
     }
   };
 
-  // Status badge helper supporting all 8 states
-  const getStatusBadge = (status: string) => {
+  // Status badge helper supporting all lifecycle + image generation states
+  const getStatusBadge = (
+    status: string,
+    imageMetadata?: Record<string, unknown> | null,
+    mediaUrls?: string[] | null
+  ) => {
+    const imgMeta = (imageMetadata || {}) as Record<string, unknown>;
+    const imgStatus = String(imgMeta.status || "").toLowerCase();
+    const imgJobStatus = String(imgMeta.job_status || "").toLowerCase();
+    const hasImage = Boolean(mediaUrls && mediaUrls.length > 0);
+    const isGeneratingImg =
+      imgStatus === "pending" ||
+      imgStatus === "processing" ||
+      imgJobStatus === "pending" ||
+      imgJobStatus === "processing";
+    const isFailedImg =
+      (imgStatus === "failed" || imgStatus === "error" || imgJobStatus === "failed" || imgJobStatus === "error") &&
+      !hasImage;
+
+    const imageBadge = isGeneratingImg ? (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/20 inline-flex items-center gap-1">
+        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+        Generating Image
+      </span>
+    ) : isFailedImg ? (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/10 text-rose-300 border border-rose-500/20">
+        Image Failed
+      </span>
+    ) : null;
+
+    let mainBadge: JSX.Element;
     switch (status) {
       case "published":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
             Published
           </span>
         );
+        break;
       case "publishing":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20 inline-flex items-center gap-1">
             <Loader2 className="w-2.5 h-2.5 animate-spin" />
             Publishing
           </span>
         );
+        break;
       case "scheduled":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20">
             Scheduled
           </span>
         );
+        break;
       case "approved":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
             Approved
           </span>
         );
+        break;
       case "pending_approval":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
             Pending Approval
           </span>
         );
+        break;
       case "failed":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
             Failed
           </span>
         );
+        break;
       case "rejected":
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/10 text-red-400 border border-red-500/20">
             Rejected
           </span>
         );
+        break;
       default:
-        return (
+        mainBadge = (
           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">
             Draft
           </span>
         );
+        break;
     }
+
+    if (!imageBadge) return mainBadge;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {mainBadge}
+        {imageBadge}
+      </span>
+    );
   };
 
   const getStatusDotColor = (status: string) => {
@@ -970,7 +1254,7 @@ export default function CalendarPage() {
                             >
                               {post.platform}
                             </span>
-                            {getStatusBadge(post.status)}
+                            {getStatusBadge(post.status, post.image_metadata, post.media_urls)}
                           </div>
                           <p className="text-slate-200 font-semibold line-clamp-1">
                             {post.headline || post.content.slice(0, 30)}
@@ -1058,7 +1342,7 @@ export default function CalendarPage() {
                             Auto-Publish
                           </span>
                         )}
-                        {getStatusBadge(post.status)}
+                        {getStatusBadge(post.status, post.image_metadata, post.media_urls)}
                       </div>
                     </div>
 
@@ -1278,7 +1562,7 @@ export default function CalendarPage() {
                 >
                   {selectedPost.platform}
                 </span>
-                {getStatusBadge(selectedPost.status)}
+                {getStatusBadge(selectedPost.status, selectedPost.image_metadata, selectedPost.media_urls)}
               </div>
               <button
                 onClick={() => setSelectedPost(null)}
@@ -1343,6 +1627,29 @@ export default function CalendarPage() {
                   <strong className="text-slate-300">Call to action:</strong> {selectedPost.call_to_action}
                 </div>
               )}
+
+              {/* Image Preview & Management */}
+              <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">
+                <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
+                  Post Media & AI Visuals
+                </span>
+                <PostImagePanel
+                  postId={selectedPost.id}
+                  platform={selectedPost.platform}
+                  headline={selectedPost.headline}
+                  postStatus={selectedPost.status}
+                  mediaUrls={selectedPost.media_urls}
+                  imageMetadata={selectedPost.image_metadata || null}
+                  mediaStatus={mediaStatus}
+                  onUploadClick={(id) => {
+                    setCalendarUploadTargetPostId(id);
+                    calendarImageUploadRef.current?.click();
+                  }}
+                  onChooseLibraryClick={(id) => openCalendarLibrary(id)}
+                  onPostImageUpdated={syncUpdatedPostImage}
+                  onError={(msgErr) => setError(msgErr)}
+                />
+              </div>
 
               {/* Rejection / Error Notices */}
               {selectedPost.rejection_reason && (
@@ -1621,19 +1928,40 @@ export default function CalendarPage() {
 
       {/* RESCHEDULE MODAL */}
       {reschedulingPost && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
           <div className="bg-[#0d1322] border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-base font-bold text-white">Reschedule Post</h3>
+              <div>
+                <h3 className="text-base font-bold text-white">Reschedule Post</h3>
+                <p className="text-[11px] text-slate-400 capitalize">
+                  {reschedulingPost.platform} · {reschedulingPost.brand_name}
+                </p>
+              </div>
               <button
-                onClick={() => setReschedulingPost(null)}
+                type="button"
+                onClick={() => {
+                  setReschedulingPost(null);
+                  setRescheduleError(null);
+                }}
                 className="text-slate-400 hover:text-white p-1 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {rescheduleError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{rescheduleError}</span>
+              </div>
+            )}
+
             <form onSubmit={handleSaveReschedule} className="space-y-4">
+              {reschedulingPost.scheduled_time && (
+                <div className="text-[11px] text-slate-400 bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-2">
+                  Current schedule: <span className="text-slate-200 font-medium">{formatISTDateTime(reschedulingPost.scheduled_time)} IST</span>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-medium text-slate-300 block mb-1">
                   New Scheduled Time (Asia/Kolkata)
@@ -1641,8 +1969,12 @@ export default function CalendarPage() {
                 <input
                   type="datetime-local"
                   required
+                  min={toISTInputDatetime(new Date())}
                   value={newScheduleDateTime}
-                  onChange={(e) => setNewScheduleDateTime(e.target.value)}
+                  onChange={(e) => {
+                    setNewScheduleDateTime(e.target.value);
+                    setRescheduleError(null);
+                  }}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
                 />
               </div>
@@ -1650,7 +1982,10 @@ export default function CalendarPage() {
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setReschedulingPost(null)}
+                  onClick={() => {
+                    setReschedulingPost(null);
+                    setRescheduleError(null);
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-slate-300 hover:bg-slate-800"
                 >
                   Cancel
@@ -1658,8 +1993,9 @@ export default function CalendarPage() {
                 <button
                   type="submit"
                   disabled={rescheduleSaving}
-                  className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-semibold text-white shadow-md disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-semibold text-white shadow-md disabled:opacity-50 inline-flex items-center gap-1.5"
                 >
+                  {rescheduleSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {rescheduleSaving ? "Saving..." : "Update Schedule"}
                 </button>
               </div>
@@ -1755,19 +2091,34 @@ export default function CalendarPage() {
 
       {/* CREATE / EDIT POST MODAL */}
       {isEditorOpen && editingPost && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
           <div className="bg-[#0d1322] border border-slate-800 rounded-3xl p-6 max-w-xl w-full max-h-[90vh] overflow-y-auto space-y-5 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-white">
-                {editingPost.id ? "Edit Scheduled Post" : "Schedule New Post"}
+                {editingPost.id ? "Edit Post" : "Schedule New Post"}
               </h3>
               <button
+                type="button"
                 onClick={() => setIsEditorOpen(false)}
                 className="text-slate-400 hover:text-white p-1 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {editorError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{editorError}</span>
+              </div>
+            )}
+
+            {improveSummary && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
+                <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{improveSummary}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSaveEditor} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
@@ -1798,11 +2149,40 @@ export default function CalendarPage() {
                     onChange={(e) =>
                       setEditingPost({ ...editingPost, scheduled_time: e.target.value })
                     }
-                    required
+                    required={editingPost.status === "scheduled"}
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
                   />
                 </div>
               </div>
+
+              {editingPost.id && (
+                <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-3.5 h-3.5 text-brand-400" />
+                    <span className="text-[11px] font-medium text-slate-300">AI Writing Assistant</span>
+                    <select
+                      value={improveFocus}
+                      onChange={(e) => setImproveFocus(e.target.value as typeof improveFocus)}
+                      className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                    >
+                      <option value="all">All (Grammar, Clarity & Voice)</option>
+                      <option value="grammar">Grammar & Spelling</option>
+                      <option value="clarity">Clarity & Conciseness</option>
+                      <option value="engagement">Engagement & Hook</option>
+                      <option value="brand_voice">Brand Voice</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={improvingContent}
+                    onClick={handleImproveInEditor}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-600/20 border border-brand-500/40 text-brand-300 hover:bg-brand-600/30 text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    {improvingContent ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    {improvingContent ? "Improving..." : "Improve with AI"}
+                  </button>
+                </div>
+              )}
 
               <div>
                 <label className="text-xs font-medium text-slate-300 block mb-1">
@@ -1864,6 +2244,26 @@ export default function CalendarPage() {
                 />
               </div>
 
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  Hashtags (comma or space separated)
+                </label>
+                <input
+                  type="text"
+                  placeholder="#BrandStrategy, #AI, #Growth"
+                  value={(editingPost.hashtags || []).join(" ")}
+                  onChange={(e) => {
+                    const tags = e.target.value
+                      .split(/[\s,]+/)
+                      .map((t) => t.trim())
+                      .filter(Boolean)
+                      .map((t) => (t.startsWith("#") ? t : `#${t}`));
+                    setEditingPost({ ...editingPost, hashtags: tags });
+                  }}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-slate-300 block mb-1">
@@ -1895,6 +2295,7 @@ export default function CalendarPage() {
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
                   >
                     <option value="scheduled">Scheduled</option>
+                    <option value="approved">Approved</option>
                     <option value="pending_approval">Pending Approval</option>
                     <option value="draft">Draft</option>
                   </select>
@@ -1918,6 +2319,58 @@ export default function CalendarPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      <input
+        ref={calendarImageUploadRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file && calendarUploadTargetPostId) {
+            handleCalendarImageUpload(file, calendarUploadTargetPostId);
+          }
+          setCalendarUploadTargetPostId(null);
+          e.target.value = "";
+        }}
+      />
+
+      {calendarLibraryPostId && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0d1322] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">Select Asset from Content Library</h3>
+              <button type="button" onClick={() => setCalendarLibraryPostId(null)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {calendarLibraryAssets.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No assets in Content Library yet. Upload an image first or add one on the Content Library page.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-72 overflow-y-auto">
+                {calendarLibraryAssets.map((asset) => (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    onClick={() => attachCalendarLibraryAsset(asset.id)}
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-brand-500 text-left space-y-1.5"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={resolveMediaPreviewUrl(asset.preview_url)}
+                      alt={asset.filename}
+                      className="w-full h-24 object-cover rounded-lg"
+                    />
+                    <div className="text-[11px] font-medium truncate">{asset.filename}</div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
