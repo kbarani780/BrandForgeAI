@@ -28,6 +28,8 @@ from app.agents import (
 )
 from app.database import Base, BrandStrategy, get_db
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.schemas.brand import (
     BrandBrief,
     BrandPersonaOutput,
@@ -59,6 +61,7 @@ def test_db():
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     try:
         yield session
     finally:

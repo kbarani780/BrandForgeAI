@@ -28,6 +28,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.database.models import OAuthState, SocialAccount
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.services.crypto import decrypt_token, encrypt_token
 from app.services.instagram_oauth import (
     DEFAULT_INSTAGRAM_FRONTEND_REDIRECT_URL,
@@ -62,6 +64,7 @@ def setup_test_db():
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     yield db
     db.close()
     Base.metadata.drop_all(bind=engine)

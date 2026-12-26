@@ -26,6 +26,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.database.models import BrandStrategy, ScheduledPost, SocialAccount
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.services.content_lifecycle import ApprovalStatus, ContentStatus
 from app.services.crypto import encrypt_token
 from app.services.publisher.base import PublishResult
@@ -55,6 +57,7 @@ def setup_test_db():
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     yield db
     db.close()
     Base.metadata.drop_all(bind=engine)

@@ -22,6 +22,14 @@ from app.agents import (
     BrandStrategyOrchestrator,
 )
 from app.database import BrandStrategy, get_db
+from app.database.models import BrandMembership, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    is_owner,
+    require_brand_admin,
+    require_brand_read,
+)
 from app.schemas.brand import (
     BrandBrief,
     BrandPersonaOutput,
@@ -63,11 +71,24 @@ def get_orchestrator() -> BrandStrategyOrchestrator:
 )
 async def generate_brand_strategy(
     brief: BrandBrief,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BrandStrategyResponse:
     """
     Generate a full BrandStrategyReport from a BrandBrief and persist it to the database.
     """
+    if not is_owner(current_user):
+        has_admin = db.execute(
+            select(BrandMembership.id).where(
+                BrandMembership.user_id == current_user.id,
+                BrandMembership.role == "admin",
+            )
+        ).first()
+        if not has_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only Owners or Brand Admins can create new brand strategies.",
+            )
     orchestrator = get_orchestrator()
 
     # Stage A: Multi-Agent AI Generation
@@ -113,9 +134,20 @@ async def generate_brand_strategy(
             strategy_report=report_payload,
             critic_score=critic_score,
             critic_approved=critic_approved,
+            owner_user_id=current_user.id,
         )
 
         db.add(db_record)
+        db.flush()
+        if not is_owner(current_user):
+            db.add(
+                BrandMembership(
+                    user_id=current_user.id,
+                    brand_id=db_record.id,
+                    role="admin",
+                    created_by=current_user.id,
+                )
+            )
         db.commit()
         db.refresh(db_record)
         logger.info("Successfully persisted brand strategy record ID: %s", strategy_id)
@@ -160,6 +192,7 @@ def list_brand_strategies(
     approved: Optional[bool] = Query(default=None, description="Filter by critic approval status."),
     sort_by: str = Query(default="created_at", pattern="^(created_at|critic_score)$", description="Sort field."),
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$", description="Sort order ('asc' or 'desc')."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[BrandStrategySummary]:
     """
@@ -167,7 +200,7 @@ def list_brand_strategies(
     Returns summaries only without the heavy JSON report payload.
     """
     try:
-        query = select(BrandStrategy)
+        query = filter_by_accessible_brands(select(BrandStrategy), BrandStrategy.id, db, current_user)
 
         # 1. Case-insensitive brand name search
         if search and search.strip():
@@ -224,16 +257,18 @@ def list_brand_strategies(
     description="Retrieve all unique industry names currently present in saved strategies.",
 )
 def list_industries(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[str]:
     """
     Retrieve distinct industries from the database for populating filter controls.
     """
     try:
-        stmt = (
-            select(BrandStrategy.industry)
-            .distinct()
-            .order_by(BrandStrategy.industry.asc())
+        stmt = filter_by_accessible_brands(
+            select(BrandStrategy.industry).distinct().order_by(BrandStrategy.industry.asc()),
+            BrandStrategy.id,
+            db,
+            current_user,
         )
         return list(db.execute(stmt).scalars().all())
     except SQLAlchemyError as exc:
@@ -251,6 +286,7 @@ def list_industries(
     description="Calculates aggregate dashboard metrics across all saved brand strategies directly via database queries.",
 )
 def get_brand_strategy_stats(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BrandStrategyStats:
     """
@@ -261,10 +297,15 @@ def get_brand_strategy_stats(
     - approval_rate
     """
     try:
-        stmt = select(
-            func.count(BrandStrategy.id).label("total_strategies"),
-            func.count(case((BrandStrategy.critic_approved == True, 1))).label("approved_strategies"),
-            func.avg(BrandStrategy.critic_score).label("avg_critic_score"),
+        stmt = filter_by_accessible_brands(
+            select(
+                func.count(BrandStrategy.id).label("total_strategies"),
+                func.count(case((BrandStrategy.critic_approved == True, 1))).label("approved_strategies"),
+                func.avg(BrandStrategy.critic_score).label("avg_critic_score"),
+            ),
+            BrandStrategy.id,
+            db,
+            current_user,
         )
         row = db.execute(stmt).one()
 
@@ -303,11 +344,13 @@ def get_brand_strategy_stats(
 )
 def get_brand_strategy(
     strategy_id: uuid.UUID = Path(..., description="Unique database UUID identifier of the strategy."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BrandStrategyResponse:
     """
     Retrieve one complete brand strategy report by UUID without invoking AI agents.
     """
+    require_brand_read(db, current_user, strategy_id)
     try:
         record = db.get(BrandStrategy, strategy_id)
     except SQLAlchemyError as exc:
@@ -385,9 +428,10 @@ def get_brand_strategy(
 )
 def export_brand_strategy_json(
     strategy_id: uuid.UUID = Path(..., description="Unique database UUID identifier of the strategy."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    strategy = get_brand_strategy(strategy_id=strategy_id, db=db)
+    strategy = get_brand_strategy(strategy_id=strategy_id, current_user=current_user, db=db)
     filename = get_export_filename(strategy.original_brief.brand_name, strategy.strategy_id, "json")
     content = export_to_json(strategy)
     return Response(
@@ -407,9 +451,10 @@ def export_brand_strategy_json(
 )
 def export_brand_strategy_markdown(
     strategy_id: uuid.UUID = Path(..., description="Unique database UUID identifier of the strategy."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    strategy = get_brand_strategy(strategy_id=strategy_id, db=db)
+    strategy = get_brand_strategy(strategy_id=strategy_id, current_user=current_user, db=db)
     filename = get_export_filename(strategy.original_brief.brand_name, strategy.strategy_id, "md")
     content = export_to_markdown(strategy)
     return Response(
@@ -429,9 +474,10 @@ def export_brand_strategy_markdown(
 )
 def export_brand_strategy_pdf(
     strategy_id: uuid.UUID = Path(..., description="Unique database UUID identifier of the strategy."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    strategy = get_brand_strategy(strategy_id=strategy_id, db=db)
+    strategy = get_brand_strategy(strategy_id=strategy_id, current_user=current_user, db=db)
     filename = get_export_filename(strategy.original_brief.brand_name, strategy.strategy_id, "pdf")
     try:
         content = export_to_pdf(strategy)
@@ -459,11 +505,13 @@ def export_brand_strategy_pdf(
 )
 def delete_brand_strategy(
     strategy_id: uuid.UUID = Path(..., description="Unique database UUID identifier of the strategy to delete."),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DeleteStrategyResponse:
     """
     Permanently delete one brand strategy record by UUID without invoking AI agents.
     """
+    require_brand_admin(db, current_user, strategy_id)
     try:
         record = db.get(BrandStrategy, strategy_id)
     except SQLAlchemyError as exc:

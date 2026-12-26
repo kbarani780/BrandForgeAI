@@ -4,6 +4,8 @@ import Link from "next/link";
 import { ArrowLeft, CheckCircle2, Cpu, Database, Image as ImageIcon, Shield, Sparkles } from "lucide-react";
 import { Header } from "@/components/Header";
 import { ThemeToggleButton } from "@/components/ThemeContext";
+import { UserProfileCard } from "@/components/UserProfileCard";
+import { WhatsAppApprovalCenter } from "@/components/WhatsAppApprovalCenter";
 
 export default function SettingsPage() {
   return (
@@ -117,6 +119,12 @@ export default function SettingsPage() {
             </div>
           </div>
         </div>
+
+        {/* Account & Active Session (Phase 6E) */}
+        <UserProfileCard />
+
+        {/* Brand-Based WhatsApp Approval Center (Phase 5) */}
+        <WhatsAppApprovalCenter />
       </main>
     </div>
   );

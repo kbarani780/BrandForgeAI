@@ -20,7 +20,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import BrandStrategy, get_db
-from app.database.models import ChatMessage, ChatSession, ScheduledPost
+from app.database.models import ChatMessage, ChatSession, ScheduledPost, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    require_resource_brand_access,
+)
 from app.services.chat_orchestrator import (
     _serialize_post_card,
     execute_confirmed_action,
@@ -109,9 +114,15 @@ class ChatBrandSwitchRequest(BaseModel):
 @router.get("/sessions", response_model=List[ChatSessionResponse], summary="List Chat Sessions")
 def list_chat_sessions(
     limit: int = Query(default=30, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[ChatSessionResponse]:
-    stmt = select(ChatSession).order_by(ChatSession.updated_at.desc()).limit(limit)
+    stmt = filter_by_accessible_brands(
+        select(ChatSession).order_by(ChatSession.updated_at.desc()),
+        ChatSession.strategy_id,
+        db,
+        current_user,
+    ).limit(limit)
     sessions = db.execute(stmt).scalars().all()
     return [ChatSessionResponse.model_validate(s) for s in sessions]
 
@@ -124,10 +135,12 @@ def list_chat_sessions(
 )
 def create_chat_session(
     payload: ChatSessionCreateRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatSessionDetailResponse:
     brand_name = payload.brand_name
     strategy_id = payload.strategy_id
+    require_resource_brand_access(db, current_user, strategy_id, ("admin", "brand_manager"))
 
     if strategy_id is not None:
         strategy = db.get(BrandStrategy, strategy_id)
@@ -160,6 +173,7 @@ def create_chat_session(
 def get_chat_session(
     session_id: str,
     limit: int = Query(default=60, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatSessionDetailResponse:
     try:
@@ -170,6 +184,7 @@ def get_chat_session(
     session = db.get(ChatSession, parsed_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found.")
+    require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager", "viewer"))
 
     # Load only the most recent `limit` messages and reverse into chronological order
     recent_desc = list(
@@ -199,6 +214,7 @@ def get_chat_session(
 def set_session_brand(
     session_id: str,
     payload: ChatBrandSwitchRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatSessionResponse:
     try:
@@ -209,6 +225,8 @@ def set_session_brand(
     session = db.get(ChatSession, parsed_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found.")
+    require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager"))
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
 
     if payload.strategy_id is not None:
         strategy = db.get(BrandStrategy, payload.strategy_id)
@@ -232,7 +250,11 @@ def set_session_brand(
 
 
 @router.delete("/sessions/{session_id}", summary="Delete Chat Session")
-def delete_chat_session(session_id: str, db: Session = Depends(get_db)):
+def delete_chat_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     try:
         parsed_id = uuid.UUID(session_id)
     except ValueError:
@@ -241,6 +263,7 @@ def delete_chat_session(session_id: str, db: Session = Depends(get_db)):
     session = db.get(ChatSession, parsed_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found.")
+    require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager"))
 
     db.delete(session)
     db.commit()
@@ -251,12 +274,16 @@ def _resolve_or_create_session(
     db: Session,
     payload: ChatMessageCreateRequest,
     cleaned_message: str,
+    current_user: User,
 ) -> ChatSession:
     if payload.session_id is not None:
         session = db.get(ChatSession, payload.session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Chat session not found.")
+        require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager"))
         return session
+
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
 
     brand_name = None
     if payload.strategy_id:
@@ -280,13 +307,14 @@ def _resolve_or_create_session(
 @router.post("/message", response_model=ChatTurnResponse, summary="Send Conversational Command")
 async def send_chat_message(
     payload: ChatMessageCreateRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatTurnResponse:
     cleaned = payload.message.strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Message cannot be blank.")
 
-    session = _resolve_or_create_session(db, payload, cleaned)
+    session = _resolve_or_create_session(db, payload, cleaned, current_user)
 
     user_msg, assistant_msg, timings = await handle_chat_message_with_timings(
         db,
@@ -311,13 +339,14 @@ def _format_sse_event(event_name: str, data: Dict[str, Any]) -> str:
 @router.post("/message/stream", summary="Send Conversational Command (Streaming SSE)")
 async def stream_chat_message(
     payload: ChatMessageCreateRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     cleaned = payload.message.strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Message cannot be blank.")
 
-    session = _resolve_or_create_session(db, payload, cleaned)
+    session = _resolve_or_create_session(db, payload, cleaned, current_user)
 
     async def event_generator():
         try:
@@ -373,11 +402,13 @@ async def stream_chat_message(
 @router.post("/confirm", response_model=ChatMessageResponse, summary="Confirm or Cancel Pending Chat Action")
 async def confirm_chat_action(
     payload: ChatConfirmRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatMessageResponse:
     session = db.get(ChatSession, payload.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found.")
+    require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager"))
 
     ctx = dict(session.context_json or {})
     pending = ctx.get("pending_confirmation")
@@ -415,15 +446,18 @@ async def confirm_chat_action(
 @router.post("/edit-post", response_model=ChatMessageResponse, summary="Save Inline Post Edits from Chat")
 def edit_post_in_chat(
     payload: ChatInlinePostEditRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatMessageResponse:
     session = db.get(ChatSession, payload.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found.")
+    require_resource_brand_access(db, current_user, session.strategy_id, ("admin", "brand_manager"))
 
     post = db.get(ScheduledPost, payload.post_id)
     if not post:
         raise HTTPException(status_code=404, detail="Scheduled post not found.")
+    require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager"))
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(status_code=400, detail="Cannot edit an already published post.")
 

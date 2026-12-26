@@ -85,11 +85,65 @@ function parseErrorMessage(status: number, data: unknown): string {
 }
 
 /**
- * Common request wrapper with network error handling.
+ * Read double-submit CSRF cookie for state-changing requests.
+ */
+function getCsrfToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith('bf_csrf_token='));
+  return match ? decodeURIComponent(match.split('=')[1] || '') : null;
+}
+
+function buildAuthHeaders(
+  method?: string,
+  extra?: HeadersInit
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((v, k) => {
+        headers[k] = v;
+      });
+    } else if (Array.isArray(extra)) {
+      for (const [k, v] of extra) headers[k] = v;
+    } else {
+      Object.assign(headers, extra);
+    }
+  }
+  const upperMethod = (method || 'GET').toUpperCase();
+  if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'OPTIONS') {
+    const csrf = getCsrfToken();
+    if (csrf && !headers['X-CSRF-Token']) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+  }
+  return headers;
+}
+
+async function tryRefreshSession(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders('POST'),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Common request wrapper with network error handling, cookie credentials, CSRF, and 401 refresh.
  */
 async function apiFetch<T>(
   endpoint: string,
-  options?: RequestInit
+  options?: RequestInit,
+  _retried = false
 ): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`;
   let response: Response;
@@ -97,11 +151,8 @@ async function apiFetch<T>(
   try {
     response = await fetch(url, {
       ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...options?.headers,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(options?.method, options?.headers),
     });
   } catch (error) {
     const message =
@@ -109,6 +160,22 @@ async function apiFetch<T>(
         ? `Unable to connect to BrandForge AI backend (${error.message}). Please verify the backend is running at ${API_BASE_URL}.`
         : `Network error connecting to ${API_BASE_URL}. Please verify your connection.`;
     throw new ApiError(message, 0);
+  }
+
+  if (
+    response.status === 401 &&
+    !_retried &&
+    !endpoint.startsWith('/api/v1/auth/login') &&
+    !endpoint.startsWith('/api/v1/auth/refresh') &&
+    !endpoint.startsWith('/api/v1/auth/me')
+  ) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      return apiFetch<T>(endpoint, options, true);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brandforge:unauthorized'));
+    }
   }
 
   if (!response.ok) {
@@ -240,6 +307,7 @@ export async function downloadStrategyExport(
   try {
     response = await fetch(url, {
       method: 'GET',
+      credentials: 'include',
     });
   } catch (error) {
     const message =
@@ -784,10 +852,10 @@ export async function streamChatMessage(
     try {
       response = await fetch(`${API_BASE_URL}/api/v1/chat/message/stream`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+        credentials: 'include',
+        headers: buildAuthHeaders('POST', {
           Accept: 'text/event-stream',
-        },
+        }),
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -937,3 +1005,312 @@ export async function editPostInChat(payload: {
 }
 
 
+
+
+// ---------------------------------------------------------------------------
+// Brand-Based WhatsApp Approval Center (Phase 5 — Mock Mode)
+// ---------------------------------------------------------------------------
+
+export interface PrimaryApproverPublic {
+  id: string;
+  brand_id: string;
+  display_name: string;
+  phone_masked: string;
+  phone_verified: boolean;
+  is_primary: boolean;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BrandApprovalOverview {
+  brand_id: string;
+  brand_name: string;
+  approval_channel: string;
+  approval_policy: string;
+  enabled: boolean;
+  mock_mode: boolean;
+  primary_approver: PrimaryApproverPublic | null;
+  pending_request_count: number;
+  last_notification_status: string | null;
+}
+
+export interface WhatsAppApprovalRequestItem {
+  id: string;
+  brand_id: string;
+  post_id: string;
+  primary_approver_id: string;
+  status: string;
+  delivery_status: string;
+  message_preview: string | null;
+  expires_at: string;
+  consumed_at: string | null;
+  created_at: string;
+  duplicate: boolean;
+}
+
+export interface WhatsAppApprovalEventItem {
+  id: string;
+  request_id: string;
+  brand_id: string;
+  post_id: string;
+  actor_approver_id: string | null;
+  action: string;
+  event_timestamp: string;
+  safe_metadata: Record<string, unknown>;
+}
+
+export async function listBrandApprovals(): Promise<BrandApprovalOverview[]> {
+  return apiFetch<BrandApprovalOverview[]>('/api/v1/approvals/brands');
+}
+
+export async function updateBrandApprovalEnabled(
+  brandId: string,
+  enabled: boolean
+): Promise<BrandApprovalOverview> {
+  return apiFetch<BrandApprovalOverview>(`/api/v1/approvals/brands/${brandId}/settings`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function setBrandPrimaryApprover(
+  brandId: string,
+  payload: {
+    display_name: string;
+    phone_number_e164: string;
+    phone_verified: boolean;
+    enabled?: boolean;
+  }
+): Promise<BrandApprovalOverview> {
+  return apiFetch<BrandApprovalOverview>(`/api/v1/approvals/brands/${brandId}/primary-approver`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendMockTestApprovalNotification(
+  brandId: string
+): Promise<{
+  mock_mode: boolean;
+  delivery_success: boolean;
+  delivery_status: string;
+  recipient_masked: string;
+  message_preview: string;
+  error: string | null;
+}> {
+  return apiFetch('/api/v1/approvals/whatsapp/mock/test-notification', {
+    method: 'POST',
+    body: JSON.stringify({ brand_id: brandId, simulate_failure: false }),
+  });
+}
+
+export async function listWhatsAppApprovalRequests(params?: {
+  brand_id?: string;
+  status?: string;
+}): Promise<WhatsAppApprovalRequestItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.brand_id) sp.set('brand_id', params.brand_id);
+  if (params?.status) sp.set('status', params.status);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
+  return apiFetch<WhatsAppApprovalRequestItem[]>(`/api/v1/approvals/whatsapp/requests${qs}`);
+}
+
+export async function listWhatsAppApprovalEvents(params?: {
+  brand_id?: string;
+  request_id?: string;
+}): Promise<WhatsAppApprovalEventItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.brand_id) sp.set('brand_id', params.brand_id);
+  if (params?.request_id) sp.set('request_id', params.request_id);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
+  return apiFetch<WhatsAppApprovalEventItem[]>(`/api/v1/approvals/whatsapp/events${qs}`);
+}
+
+export interface WhatsAppIntegrationStatus {
+  provider: string;
+  enabled: boolean;
+  mock_mode: boolean;
+  graph_api_version: string;
+  access_token_configured: boolean;
+  phone_number_id_configured: boolean;
+  phone_number_id_masked?: string | null;
+  business_account_id_configured: boolean;
+  business_account_id_masked?: string | null;
+  meta_webhook_secret_configured: boolean;
+  webhook_verify_token_configured: boolean;
+  ready_for_live_send: boolean;
+  can_manage_global: boolean;
+}
+
+export async function getWhatsAppStatus(): Promise<WhatsAppIntegrationStatus> {
+  return apiFetch<WhatsAppIntegrationStatus>('/api/v1/approvals/whatsapp/status');
+}
+
+export async function testWhatsAppConnection(): Promise<{
+  ok: boolean;
+  mock_mode: boolean;
+  provider: string;
+  verified_name?: string | null;
+  display_phone_masked?: string | null;
+  message: string;
+}> {
+  return apiFetch('/api/v1/approvals/whatsapp/test-connection', {
+    method: 'POST',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Authentication & User/Role Management (Phase 6E)
+// ---------------------------------------------------------------------------
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  full_name: string;
+  global_role: 'owner' | 'member' | string;
+  is_active: boolean;
+  email_verified: boolean;
+  created_at: string;
+}
+
+export interface BrandMembershipItem {
+  id: string;
+  user_id: string;
+  brand_id: string;
+  brand_name: string | null;
+  role: 'admin' | 'brand_manager' | 'viewer' | string;
+  created_at: string;
+}
+
+export interface UserWithMemberships extends AuthUser {
+  memberships: BrandMembershipItem[];
+}
+
+export async function fetchAuthPublicConfig(): Promise<{ public_signup_enabled: boolean }> {
+  return apiFetch<{ public_signup_enabled: boolean }>('/api/v1/auth/config');
+}
+
+export async function loginWithPassword(email: string, password: string): Promise<AuthUser> {
+  return apiFetch<AuthUser>('/api/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function logoutSession(): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/api/v1/auth/logout', {
+    method: 'POST',
+  });
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser> {
+  return apiFetch<AuthUser>('/api/v1/auth/me');
+}
+
+export async function listMyMemberships(): Promise<BrandMembershipItem[]> {
+  return apiFetch<BrandMembershipItem[]>('/api/v1/users/me/memberships');
+}
+
+export async function listManagedUsers(): Promise<UserWithMemberships[]> {
+  return apiFetch<UserWithMemberships[]>('/api/v1/users');
+}
+
+export async function inviteUserAccount(payload: {
+  email: string;
+  full_name: string;
+  brand_assignments: Array<{ brand_id: string; role: string }>;
+}): Promise<{
+  user_id: string;
+  email: string;
+  full_name: string;
+  invite_token: string | null;
+  memberships_created: number;
+}> {
+  return apiFetch('/api/v1/users/invite', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function acceptUserInvite(token: string, password: string): Promise<{ message: string }> {
+  return apiFetch('/api/v1/users/accept-invite', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  });
+}
+
+export async function updateUserAccountStatus(
+  userId: string,
+  payload: { is_active?: boolean; global_role?: string }
+): Promise<AuthUser> {
+  return apiFetch<AuthUser>(`/api/v1/users/${userId}/status`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function upsertUserBrandMembership(
+  userId: string,
+  brandId: string,
+  role: string
+): Promise<BrandMembershipItem> {
+  return apiFetch<BrandMembershipItem>(`/api/v1/users/${userId}/brands/${brandId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function removeUserBrandMembership(
+  userId: string,
+  brandId: string
+): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>(`/api/v1/users/${userId}/brands/${brandId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function registerAccount(payload: {
+  email: string;
+  password: string;
+  confirm_password: string;
+  full_name: string;
+  terms_accepted: boolean;
+  privacy_accepted: boolean;
+}): Promise<AuthUser> {
+  return apiFetch<AuthUser>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/api/v1/auth/password-reset/request', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/api/v1/auth/password-reset/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
+export async function verifyEmailToken(token: string): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/api/v1/auth/email/verify', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function resendVerificationEmail(email: string): Promise<{ message: string }> {
+  return apiFetch<{ message: string }>('/api/v1/auth/email/resend-verification', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}

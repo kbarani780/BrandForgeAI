@@ -152,6 +152,7 @@ class SocialAccountResponse(BaseModel):
     verified_at: Optional[str] = None
     profile_url: Optional[str] = None
     avatar_url: Optional[str] = None
+    strategy_id: Optional[uuid.UUID] = None
     token_expires_at: Optional[datetime] = None
     connected_at: datetime
 
@@ -195,6 +196,7 @@ class SocialAccountConnect(BaseModel):
     verified_scopes: Optional[List[str]] = Field(default_factory=list, description="List of verified OAuth scopes.")
     profile_url: Optional[str] = None
     avatar_url: Optional[str] = None
+    strategy_id: Optional[uuid.UUID] = None
 
 
 class FacebookOAuthPageOption(BaseModel):
@@ -202,6 +204,7 @@ class FacebookOAuthPageOption(BaseModel):
     page_name: str
     profile_url: Optional[str] = None
     avatar_url: Optional[str] = None
+    strategy_id: Optional[uuid.UUID] = None
     tasks: List[str] = Field(default_factory=list)
     eligible: bool = True
     ineligible_reason: Optional[str] = None
@@ -216,3 +219,4 @@ class FacebookOAuthPendingPagesResponse(BaseModel):
 class FacebookOAuthSelectRequest(BaseModel):
     session_id: str = Field(..., min_length=16, max_length=255)
     page_id: str = Field(..., min_length=1, max_length=100)
+    strategy_id: Optional[uuid.UUID] = None

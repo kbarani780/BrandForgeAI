@@ -53,6 +53,13 @@ Local `docker-compose.yml` leaves `RUN_MIGRATIONS_ON_STARTUP` unset, so [docker-
    - `FacebookPublisher` and `InstagramPublisher` halt without blind retries on uncertain network timeouts.
    - `recover_stuck_publishing_posts` runs every 10 cycles (~5 minutes) to rescue posts left in `publishing` state after an unexpected crash.
 
+### Automation Catch-Up Protection (`AUTOMATION_CATCHUP_GRACE_MINUTES`)
+- **What it does:** Prevents overdue active automations from bursting immediately after backend downtime or container restarts.
+- **Default & Configuration:** `AUTOMATION_CATCHUP_GRACE_MINUTES=15` (positive integer, validated at startup). Increase it if you want a wider catch-up window after brief restarts, or lower it (e.g., `5`) for stricter skip behavior; restart the backend/worker to apply changes.
+- **After Downtime:** On each sweep (including startup cycle 0), if an active automation's `next_execution_at` is older than `now - AUTOMATION_CATCHUP_GRACE_MINUTES`, `process_due_automations` skips content/image/AI generation, fast-forwards `next_execution_at` to the next valid future occurrence (preserving daily/weekly recurrence, `preferred_time`, `preferred_days`, `timezone`, and DST), and records an `AutomationExecution` row with `status="skipped"`.
+- **Automation Generation vs. Scheduled-Post Publishing:** Catch-up protection applies **only** to `process_due_automations` (generating new content). `process_due_scheduled_posts` (publishing already-approved `scheduled` posts) is unaffected and continues running normally even when stale automations are skipped.
+- **Troubleshooting Skipped Automations:** Inspect `automation_executions` where `status = 'skipped'` (or backend logs for `Scheduler: skipped stale automation ID ...`) to see the original scheduled time, actual time, lateness in seconds, and the next scheduled occurrence.
+
 ---
 
 ## 3. Health Checks (`/health` vs `/health/ready`)

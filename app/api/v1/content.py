@@ -16,7 +16,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.database.models import ScheduledPost, SocialAccount
+from app.database.models import BrandStrategy, ScheduledPost, SocialAccount, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    require_resource_brand_access,
+)
 from app.schemas.content import (
     ContentStatsResponse,
     PostApproveRequest,
@@ -52,68 +57,71 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="", tags=["Content & Calendar"])
 
 
+def _get_authorized_post(
+    db: Session,
+    current_user: User,
+    post_id: str,
+    allowed_roles: tuple[str, ...],
+) -> ScheduledPost:
+    try:
+        parsed_id = uuid.UUID(post_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+    post = db.get(ScheduledPost, parsed_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Post not found.")
+    require_resource_brand_access(db, current_user, post.strategy_id, allowed_roles)
+    return post
+
+
 @router.get(
     "/content/stats",
     response_model=ContentStatsResponse,
     summary="Content Lifecycle Statistics",
     description="Aggregated counts of all content queue posts by lifecycle status.",
 )
-def get_content_stats(db: Session = Depends(get_db)) -> ContentStatsResponse:
-    total_posts = db.scalar(select(func.count(ScheduledPost.id))) or 0
-    draft_posts = (
-        db.scalar(
-            select(func.count(ScheduledPost.id)).where(
-                ScheduledPost.status == ContentStatus.DRAFT.value
-            )
-        )
-        or 0
+def get_content_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ContentStatsResponse:
+    def _count(stmt):
+        return db.scalar(filter_by_accessible_brands(stmt, ScheduledPost.strategy_id, db, current_user)) or 0
+
+    total_posts = _count(select(func.count(ScheduledPost.id)))
+    draft_posts = _count(
+        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == ContentStatus.DRAFT.value)
     )
-    pending_approvals = (
-        db.scalar(
-            select(func.count(ScheduledPost.id)).where(
-                ScheduledPost.status != ContentStatus.DRAFT.value,
-                or_(
-                    ScheduledPost.status == ContentStatus.PENDING_APPROVAL.value,
-                    ScheduledPost.approval_status == ApprovalStatus.PENDING.value,
-                ),
-            )
+    pending_approvals = _count(
+        select(func.count(ScheduledPost.id)).where(
+            ScheduledPost.status != ContentStatus.DRAFT.value,
+            or_(
+                ScheduledPost.status == ContentStatus.PENDING_APPROVAL.value,
+                ScheduledPost.approval_status == ApprovalStatus.PENDING.value,
+            ),
         )
-        or 0
     )
-    scheduled_posts = (
-        db.scalar(
-            select(func.count(ScheduledPost.id)).where(
-                ScheduledPost.status == ContentStatus.SCHEDULED.value
-            )
-        )
-        or 0
+    scheduled_posts = _count(
+        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == ContentStatus.SCHEDULED.value)
     )
-    published_posts = (
-        db.scalar(
-            select(func.count(ScheduledPost.id)).where(
-                ScheduledPost.status == ContentStatus.PUBLISHED.value
-            )
-        )
-        or 0
+    published_posts = _count(
+        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == ContentStatus.PUBLISHED.value)
     )
-    failed_posts = (
-        db.scalar(
-            select(func.count(ScheduledPost.id)).where(
-                ScheduledPost.status == ContentStatus.FAILED.value
-            )
-        )
-        or 0
+    failed_posts = _count(
+        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == ContentStatus.FAILED.value)
     )
 
     now = datetime.now(timezone.utc)
-    stmt = (
+    stmt = filter_by_accessible_brands(
         select(ScheduledPost)
         .where(
             ScheduledPost.status == ContentStatus.SCHEDULED.value,
             ScheduledPost.scheduled_time >= now,
         )
         .order_by(ScheduledPost.scheduled_time.asc())
-        .limit(5)
+        .limit(5),
+        ScheduledPost.strategy_id,
+        db,
+        current_user,
     )
     upcoming = db.execute(stmt).scalars().all()
 
@@ -142,9 +150,10 @@ def list_posts(
     automation_id: Optional[str] = Query(default=None),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[ScheduledPostResponse]:
-    stmt = select(ScheduledPost)
+    stmt = filter_by_accessible_brands(select(ScheduledPost), ScheduledPost.strategy_id, db, current_user)
 
     if platform:
         stmt = stmt.where(func.lower(ScheduledPost.platform) == platform.lower().strip())
@@ -176,8 +185,10 @@ def list_posts(
 )
 def create_post(
     payload: ScheduledPostCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
     target_status = payload.status.lower().strip()
     target_approval = payload.approval_status.lower().strip()
 
@@ -185,8 +196,18 @@ def create_post(
     if target_status == ContentStatus.SCHEDULED.value and target_approval != ApprovalStatus.APPROVED.value:
         target_approval = ApprovalStatus.APPROVED.value
 
-    if payload.social_account_id is not None and not db.get(SocialAccount, payload.social_account_id):
-        raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
+    if payload.social_account_id is not None:
+        sa = db.get(SocialAccount, payload.social_account_id)
+        if not sa:
+            raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
+        require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+        if payload.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != payload.strategy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Selected social_account_id belongs to a different brand.",
+            )
+    if payload.strategy_id is not None and not db.get(BrandStrategy, payload.strategy_id):
+        raise HTTPException(status_code=404, detail="Selected strategy_id was not found.")
 
     if payload.status == ContentStatus.SCHEDULED.value and payload.scheduled_time is None:
         raise HTTPException(
@@ -272,17 +293,10 @@ def create_post(
 )
 def get_post(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
-
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager", "viewer"))
     return ScheduledPostResponse.model_validate(post)
 
 
@@ -294,16 +308,20 @@ def get_post(
 def update_post(
     post_id: str,
     payload: ScheduledPostUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    if post.social_account_id is not None:
+        sa = db.get(SocialAccount, post.social_account_id)
+        if sa is not None:
+            require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+            if post.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != post.strategy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Post's linked social account belongs to a different brand.",
+                )
 
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(
@@ -382,16 +400,11 @@ def update_post(
 )
 def delete_post(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
+    parsed_id = post.id
 
     db.delete(post)
     db.commit()
@@ -406,16 +419,10 @@ def delete_post(
 def approve_post(
     post_id: str,
     payload: Optional[PostApproveRequest] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
     approver = payload.approved_by if payload else "Editorial Team"
     try:
@@ -438,16 +445,10 @@ def approve_post(
 def reject_post(
     post_id: str,
     payload: PostRejectRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
     try:
         transition_post(
@@ -476,16 +477,20 @@ def reject_post(
 def schedule_post(
     post_id: str,
     payload: PostScheduleRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    if post.social_account_id is not None:
+        sa = db.get(SocialAccount, post.social_account_id)
+        if sa is not None:
+            require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+            if post.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != post.strategy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Post's linked social account belongs to a different brand.",
+                )
 
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(
@@ -571,16 +576,10 @@ def schedule_post(
 )
 def retry_failed_post(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
     if post.status != ContentStatus.FAILED.value:
         raise HTTPException(
@@ -617,16 +616,20 @@ def retry_failed_post(
 )
 async def publish_post_endpoint(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    if post.social_account_id is not None:
+        sa = db.get(SocialAccount, post.social_account_id)
+        if sa is not None:
+            require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+            if post.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != post.strategy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Post's linked social account belongs to a different brand.",
+                )
 
     if post.status == ContentStatus.PUBLISHED.value:
         return ScheduledPostResponse.model_validate(post)
@@ -661,16 +664,10 @@ async def publish_post_endpoint(
 )
 def prepare_manual_publish(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager", "viewer"))
 
     parts = []
     if post.headline and post.headline.strip():
@@ -721,18 +718,22 @@ def prepare_manual_publish(
 def confirm_manual_publish(
     post_id: str,
     payload: Optional[PostManualPublishRequest] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScheduledPostResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
-
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
     # Prevent duplicate confirmation
+    if post.social_account_id is not None:
+        sa = db.get(SocialAccount, post.social_account_id)
+        if sa is not None:
+            require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+            if post.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != post.strategy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Post's linked social account belongs to a different brand.",
+                )
+
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -784,16 +785,20 @@ def confirm_manual_publish(
 async def improve_post_endpoint(
     post_id: str,
     payload: Optional[PostImproveRequest] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PostImproveResponse:
-    try:
-        parsed_id = uuid.UUID(post_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid post_id format.")
+    post = _get_authorized_post(db, current_user, post_id, ("admin", "brand_manager"))
 
-    post = db.get(ScheduledPost, parsed_id)
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
+    if post.social_account_id is not None:
+        sa = db.get(SocialAccount, post.social_account_id)
+        if sa is not None:
+            require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+            if post.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != post.strategy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Post's linked social account belongs to a different brand.",
+                )
 
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(

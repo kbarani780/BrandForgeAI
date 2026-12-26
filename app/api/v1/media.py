@@ -25,7 +25,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.database.models import BrandStrategy, MediaAsset, ScheduledPost
+from app.database.models import BrandStrategy, MediaAsset, ScheduledPost, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    require_resource_brand_access,
+)
 from app.services.content_lifecycle import ContentStatus
 from app.services.image_generator import (
     MAX_IMAGE_BYTES,
@@ -206,7 +211,9 @@ class PostImageStatusResponse(BaseModel):
 
 
 @router.get("/status", summary="Image Generation Provider Status")
-def media_provider_status() -> Dict[str, Any]:
+def media_provider_status(
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
     return get_image_provider_status()
 
 
@@ -215,9 +222,10 @@ def list_media_assets(
     brand_name: Optional[str] = Query(default=None),
     platform_target: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[MediaAssetResponse]:
-    stmt = select(MediaAsset)
+    stmt = filter_by_accessible_brands(select(MediaAsset), MediaAsset.strategy_id, db, current_user)
     if brand_name and brand_name.strip():
         stmt = stmt.where(func.lower(MediaAsset.brand_name) == brand_name.strip().lower())
     if platform_target and platform_target.strip():
@@ -235,12 +243,15 @@ def list_media_assets(
 )
 def upload_media_asset(
     payload: MediaUploadRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MediaAssetResponse:
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
     if payload.post_id:
         post = db.get(ScheduledPost, payload.post_id)
         if not post:
             raise HTTPException(status_code=404, detail="Target post not found.")
+        require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager"))
         if post.status == ContentStatus.PUBLISHED.value:
             raise HTTPException(status_code=400, detail="Cannot attach media to an already published post.")
 
@@ -380,13 +391,16 @@ def upload_media_asset(
 )
 async def generate_media_asset(
     payload: MediaGenerateRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MediaGenerateResponse:
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
     target_post: Optional[ScheduledPost] = None
     if payload.post_id:
         target_post = db.get(ScheduledPost, payload.post_id)
         if not target_post:
             raise HTTPException(status_code=404, detail="Target post not found.")
+        require_resource_brand_access(db, current_user, target_post.strategy_id, ("admin", "brand_manager"))
         if target_post.status == ContentStatus.PUBLISHED.value:
             raise HTTPException(status_code=400, detail="Cannot replace image on a published post.")
 
@@ -568,6 +582,7 @@ async def generate_media_asset(
 async def generate_image_for_specific_post(
     post_id: str,
     payload: PostImageGenerateRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MediaGenerateResponse:
     try:
@@ -578,6 +593,7 @@ async def generate_image_for_specific_post(
     post = db.get(ScheduledPost, parsed_post)
     if not post:
         raise HTTPException(status_code=404, detail="Scheduled post not found.")
+    require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager"))
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(status_code=400, detail="Cannot generate or replace image on a published post.")
 
@@ -619,7 +635,7 @@ async def generate_image_for_specific_post(
         force_regenerate=effective_force,
         async_mode=payload.async_mode,
     )
-    return await generate_media_asset(req, db)
+    return await generate_media_asset(req, current_user=current_user, db=db)
 
 
 @router.get(
@@ -629,6 +645,7 @@ async def generate_image_for_specific_post(
 )
 def get_post_image_status(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PostImageStatusResponse:
     try:
@@ -639,6 +656,7 @@ def get_post_image_status(
     post = db.get(ScheduledPost, parsed_post)
     if not post:
         raise HTTPException(status_code=404, detail="Scheduled post not found.")
+    require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager", "viewer"))
 
     meta = post.image_metadata if isinstance(post.image_metadata, dict) else {}
     urls = list(post.media_urls or [])
@@ -678,6 +696,7 @@ def get_post_image_status(
 )
 def remove_post_image(
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PostImageStatusResponse:
     try:
@@ -688,6 +707,7 @@ def remove_post_image(
     post = db.get(ScheduledPost, parsed_post)
     if not post:
         raise HTTPException(status_code=404, detail="Scheduled post not found.")
+    require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager"))
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(status_code=400, detail="Cannot remove media from an already published post.")
 
@@ -732,6 +752,7 @@ def remove_post_image(
 def attach_asset_to_post(
     asset_id: str,
     post_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MediaAssetResponse:
     try:
@@ -746,6 +767,8 @@ def attach_asset_to_post(
     post = db.get(ScheduledPost, parsed_post)
     if not post:
         raise HTTPException(status_code=404, detail="Scheduled post not found.")
+    require_resource_brand_access(db, current_user, asset.strategy_id, ("admin", "brand_manager"))
+    require_resource_brand_access(db, current_user, post.strategy_id, ("admin", "brand_manager"))
     if post.status == ContentStatus.PUBLISHED.value:
         raise HTTPException(status_code=400, detail="Cannot modify a published post.")
 
@@ -791,7 +814,11 @@ def attach_asset_to_post(
 
 
 @router.get("/{asset_id}", summary="Serve Stored Media Asset File")
-def get_media_file(asset_id: str, db: Session = Depends(get_db)):
+def get_media_file(
+    asset_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     try:
         parsed_id = uuid.UUID(asset_id)
     except ValueError:
@@ -800,6 +827,7 @@ def get_media_file(asset_id: str, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, parsed_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Media asset not found.")
+    require_resource_brand_access(db, current_user, asset.strategy_id, ("admin", "brand_manager", "viewer"))
     if not asset.storage_path:
         raise HTTPException(status_code=404, detail="External asset has no local file bytes.")
 
@@ -812,7 +840,11 @@ def get_media_file(asset_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/{asset_id}", summary="Delete Media Asset")
-def delete_media_asset(asset_id: str, db: Session = Depends(get_db)):
+def delete_media_asset(
+    asset_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     try:
         parsed_id = uuid.UUID(asset_id)
     except ValueError:
@@ -821,6 +853,7 @@ def delete_media_asset(asset_id: str, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, parsed_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Media asset not found.")
+    require_resource_brand_access(db, current_user, asset.strategy_id, ("admin", "brand_manager"))
 
     if asset.storage_path:
         storage_root = get_media_storage_dir().resolve()
@@ -954,6 +987,7 @@ def _sync_single_asset_to_getpronto(asset: MediaAsset, db: Session) -> MediaAsse
 )
 def sync_media_asset_to_public_storage(
     asset_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MediaAssetResponse:
     try:
@@ -964,6 +998,7 @@ def sync_media_asset_to_public_storage(
     asset = db.get(MediaAsset, parsed_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Media asset not found.")
+    require_resource_brand_access(db, current_user, asset.strategy_id, ("admin", "brand_manager"))
 
     synced = _sync_single_asset_to_getpronto(asset, db)
     return _to_asset_response(synced)
@@ -980,11 +1015,17 @@ class BatchSyncRequest(BaseModel):
 )
 def sync_media_assets_batch(
     payload: Optional[BatchSyncRequest] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     req = payload or BatchSyncRequest()
-    stmt = select(MediaAsset).where(
-        MediaAsset.public_upload_status.in_(["local_only", "failed", "pending"])
+    stmt = filter_by_accessible_brands(
+        select(MediaAsset).where(
+            MediaAsset.public_upload_status.in_(["local_only", "failed", "pending"])
+        ),
+        MediaAsset.strategy_id,
+        db,
+        current_user,
     )
     if req.asset_ids:
         stmt = stmt.where(MediaAsset.id.in_(req.asset_ids))

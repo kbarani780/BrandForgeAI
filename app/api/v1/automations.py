@@ -14,7 +14,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import BrandStrategy, get_db
-from app.database.models import Automation, AutomationExecution, ScheduledPost, SocialAccount
+from app.database.models import Automation, AutomationExecution, ScheduledPost, SocialAccount, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    require_brand_write,
+    require_resource_brand_access,
+)
 from app.schemas.automation import (
     AutomationCreate,
     AutomationExecutionResponse,
@@ -74,6 +80,23 @@ def _to_automation_response(auto: Automation, db: Session) -> AutomationResponse
     )
 
 
+def _get_authorized_automation(
+    db: Session,
+    current_user: User,
+    automation_id: str,
+    allowed_roles: tuple[str, ...],
+) -> Automation:
+    try:
+        parsed_id = uuid.UUID(automation_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
+    auto = db.get(Automation, parsed_id)
+    if not auto:
+        raise HTTPException(status_code=404, detail="Automation not found.")
+    require_resource_brand_access(db, current_user, auto.strategy_id, allowed_roles)
+    return auto
+
+
 @router.post(
     "/automations",
     response_model=AutomationResponse,
@@ -83,12 +106,22 @@ def _to_automation_response(auto: Automation, db: Session) -> AutomationResponse
 )
 def create_automation(
     payload: AutomationCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationResponse:
+    require_resource_brand_access(db, current_user, payload.strategy_id, ("admin", "brand_manager"))
     if payload.strategy_id is not None and not db.get(BrandStrategy, payload.strategy_id):
         raise HTTPException(status_code=404, detail="Selected strategy_id was not found.")
-    if payload.social_account_id is not None and not db.get(SocialAccount, payload.social_account_id):
-        raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
+    if payload.social_account_id is not None:
+        sa = db.get(SocialAccount, payload.social_account_id)
+        if not sa:
+            raise HTTPException(status_code=404, detail="Selected social_account_id was not found.")
+        require_resource_brand_access(db, current_user, sa.strategy_id, ("admin", "brand_manager"))
+        if payload.strategy_id is not None and sa.strategy_id is not None and sa.strategy_id != payload.strategy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Selected social_account_id belongs to a different brand.",
+            )
 
     tz_name = (payload.timezone or "UTC").strip() or "UTC"
     safe_zoneinfo(tz_name)  # normalizes / logs safely
@@ -145,12 +178,14 @@ def create_automation(
 )
 def build_automations_endpoint(
     strategy_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[AutomationResponse]:
     try:
         parsed_uuid = uuid.UUID(strategy_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid strategy_id UUID format.")
+    require_brand_write(db, current_user, parsed_uuid)
 
     strategy = db.get(BrandStrategy, parsed_uuid)
     if not strategy:
@@ -170,29 +205,62 @@ def build_automations_endpoint(
     description="Calculates real-time automation and content publishing metrics directly from the database.",
 )
 def get_automation_stats(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationStatsResponse:
-    total_automations = db.scalar(select(func.count(Automation.id))) or 0
+    total_automations = db.scalar(
+        filter_by_accessible_brands(select(func.count(Automation.id)), Automation.strategy_id, db, current_user)
+    ) or 0
     active_automations = db.scalar(
-        select(func.count(Automation.id)).where(Automation.status == "active")
+        filter_by_accessible_brands(
+            select(func.count(Automation.id)).where(Automation.status == "active"),
+            Automation.strategy_id,
+            db,
+            current_user,
+        )
     ) or 0
     paused_automations = db.scalar(
-        select(func.count(Automation.id)).where(Automation.status == "paused")
+        filter_by_accessible_brands(
+            select(func.count(Automation.id)).where(Automation.status == "paused"),
+            Automation.strategy_id,
+            db,
+            current_user,
+        )
     ) or 0
 
     posts_scheduled = db.scalar(
-        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == "scheduled")
+        filter_by_accessible_brands(
+            select(func.count(ScheduledPost.id)).where(ScheduledPost.status == "scheduled"),
+            ScheduledPost.strategy_id,
+            db,
+            current_user,
+        )
     ) or 0
     posts_published = db.scalar(
-        select(func.count(ScheduledPost.id)).where(ScheduledPost.status == "published")
+        filter_by_accessible_brands(
+            select(func.count(ScheduledPost.id)).where(ScheduledPost.status == "published"),
+            ScheduledPost.strategy_id,
+            db,
+            current_user,
+        )
     ) or 0
+    failed_exec_stmt = (
+        select(func.count(AutomationExecution.id))
+        .join(Automation, Automation.id == AutomationExecution.automation_id)
+        .where(AutomationExecution.status == "failed")
+    )
     failed_tasks = db.scalar(
-        select(func.count(AutomationExecution.id)).where(AutomationExecution.status == "failed")
+        filter_by_accessible_brands(failed_exec_stmt, Automation.strategy_id, db, current_user)
     ) or 0
 
     upcoming_posts_count = db.scalar(
-        select(func.count(ScheduledPost.id)).where(
-            ScheduledPost.status.in_(["scheduled", "pending_approval", "draft"])
+        filter_by_accessible_brands(
+            select(func.count(ScheduledPost.id)).where(
+                ScheduledPost.status.in_(["scheduled", "pending_approval", "draft"])
+            ),
+            ScheduledPost.strategy_id,
+            db,
+            current_user,
         )
     ) or 0
 
@@ -217,9 +285,10 @@ def list_automations(
     strategy_id: Optional[str] = Query(default=None),
     platform: Optional[str] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[AutomationResponse]:
-    query = select(Automation)
+    query = filter_by_accessible_brands(select(Automation), Automation.strategy_id, db, current_user)
 
     if strategy_id:
         try:
@@ -246,17 +315,10 @@ def list_automations(
 )
 def get_automation(
     automation_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationResponse:
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
-
-    auto = db.get(Automation, parsed_id)
-    if not auto:
-        raise HTTPException(status_code=404, detail="Automation not found.")
-
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager", "viewer"))
     return _to_automation_response(auto, db)
 
 
@@ -268,16 +330,10 @@ def get_automation(
 def update_automation(
     automation_id: str,
     payload: AutomationUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationResponse:
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
-
-    auto = db.get(Automation, parsed_id)
-    if not auto:
-        raise HTTPException(status_code=404, detail="Automation not found.")
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager"))
 
     update_data = payload.model_dump(exclude_unset=True)
     if "social_account_id" in update_data and update_data["social_account_id"] is not None:
@@ -309,16 +365,10 @@ def update_automation(
 )
 def toggle_automation(
     automation_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationResponse:
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
-
-    auto = db.get(Automation, parsed_id)
-    if not auto:
-        raise HTTPException(status_code=404, detail="Automation not found.")
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager"))
 
     auto.status = "paused" if auto.status == "active" else "active"
     if auto.status == "active":
@@ -337,16 +387,11 @@ def toggle_automation(
 )
 def run_automation_now(
     automation_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AutomationExecutionResponse:
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
-
-    auto = db.get(Automation, parsed_id)
-    if not auto:
-        raise HTTPException(status_code=404, detail="Automation not found.")
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager"))
+    parsed_id = auto.id
 
     execution = execute_automation(parsed_id, db, execution_type="manual")
     return AutomationExecutionResponse.model_validate(execution)
@@ -359,12 +404,11 @@ def run_automation_now(
 )
 def get_automation_executions(
     automation_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[AutomationExecutionResponse]:
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager", "viewer"))
+    parsed_id = auto.id
 
     stmt = (
         select(AutomationExecution)
@@ -382,16 +426,11 @@ def get_automation_executions(
 )
 def delete_automation(
     automation_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        parsed_id = uuid.UUID(automation_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid automation_id format.")
-
-    auto = db.get(Automation, parsed_id)
-    if not auto:
-        raise HTTPException(status_code=404, detail="Automation not found.")
+    auto = _get_authorized_automation(db, current_user, automation_id, ("admin", "brand_manager"))
+    parsed_id = auto.id
 
     db.delete(auto)
     db.commit()

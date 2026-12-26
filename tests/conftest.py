@@ -36,3 +36,23 @@ os.environ.update(
         "FACEBOOK_OAUTH_SESSION_DIR": str(Path(_TMP, "fb_sessions")),
     }
 )
+
+
+def make_test_owner():
+    """Returns a synthetic global Owner User for isolated route-level tests."""
+    import uuid
+    from datetime import datetime, timezone
+    from app.database.models import User
+
+    return User(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        email="test-owner@brandforge.ai",
+        password_hash="not-used",
+        full_name="Test Owner",
+        global_role="owner",
+        is_active=True,
+        email_verified=True,
+        token_version=1,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )

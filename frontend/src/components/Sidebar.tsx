@@ -12,9 +12,11 @@ import {
   Radio,
   Settings,
   Sparkles,
+  Users,
   X,
   Zap,
 } from "lucide-react";
+import { useAuth } from "@/components/AuthContext";
 import { useMobileNav } from "@/components/MobileNavContext";
 import { ThemeToggleButton } from "@/components/ThemeContext";
 
@@ -27,12 +29,20 @@ const NAV_ITEMS = [
   { label: "Brand Strategies", href: "/strategies", icon: History },
   { label: "Create Strategy", href: "/create", icon: PlusCircle },
   { label: "Integrations", href: "/integrations", icon: Radio },
+  { label: "Team & Roles", href: "/users", icon: Users },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
   const { isOpen, close } = useMobileNav();
+  const { isAnyBrandAdmin } = useAuth();
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if ((item.href === "/users" || item.href === "/create") && !isAnyBrandAdmin) {
+      return false;
+    }
+    return true;
+  });
 
   return (
     <>
@@ -86,7 +96,7 @@ export function Sidebar() {
             <div className="text-[11px] font-medium tracking-wider text-slate-500 uppercase px-3 mb-2">
               Workspace
             </div>
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive =
                 pathname === item.href ||

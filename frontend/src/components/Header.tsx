@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Menu, MessageSquareText, Plus, ShieldCheck } from "lucide-react";
+import { LogOut, Menu, MessageSquareText, Plus, ShieldCheck } from "lucide-react";
+import { useAuth } from "@/components/AuthContext";
 import { useMobileNav } from "@/components/MobileNavContext";
 import { ThemeToggleButton } from "@/components/ThemeContext";
 
@@ -15,6 +16,7 @@ export function Header({
   subtitle = "Autonomous multi-agent brand strategy & chat workspace",
 }: HeaderProps) {
   const { open } = useMobileNav();
+  const { user, signOut } = useAuth();
 
   return (
     <header className="min-h-[4rem] px-4 sm:px-6 lg:px-8 py-2 border-b border-slate-200 bg-white/90 dark:border-slate-800/80 dark:bg-[#080c14]/80 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-3">
@@ -62,6 +64,18 @@ export function Header({
           <span className="hidden sm:inline">New Strategy</span>
           <span className="sm:hidden">Create</span>
         </Link>
+
+        {user && (
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            title={`Signed in as ${user.email} (${user.global_role})`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 text-xs font-medium transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Sign Out</span>
+          </button>
+        )}
       </div>
     </header>
   );

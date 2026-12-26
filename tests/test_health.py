@@ -13,12 +13,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 
 # ---------------------------------------------------------------------------
 # Shared test client
 # ---------------------------------------------------------------------------
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def auth_override():
+    app.dependency_overrides[get_current_user] = make_test_owner
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 # ---------------------------------------------------------------------------

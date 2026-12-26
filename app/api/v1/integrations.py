@@ -17,7 +17,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.database.models import SocialAccount
+from app.database.models import SocialAccount, User
+from app.services.auth import get_current_user
+from app.services.authorization import (
+    filter_by_accessible_brands,
+    is_owner,
+    require_brand_admin,
+    require_resource_brand_access,
+)
 from app.schemas.content import (
     FacebookOAuthPendingPagesResponse,
     FacebookOAuthSelectRequest,
@@ -200,7 +207,7 @@ def _safe_oauth_error_response(
     summary="Instagram OAuth Configuration Status",
     description="Safely reports whether Instagram OAuth configuration variables are present without exposing secret values.",
 )
-def instagram_config_status():
+def instagram_config_status(current_user: User = Depends(get_current_user)):
     return get_instagram_config_status()
 
 
@@ -211,8 +218,17 @@ def instagram_config_status():
 )
 def instagram_authorize(
     request: Request,
+    strategy_id: Optional[uuid.UUID] = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if strategy_id is not None:
+        require_brand_admin(db, current_user, strategy_id)
+    elif not is_owner(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Brand Admins must specify strategy_id when initiating OAuth.",
+        )
     config_status = get_instagram_config_status()
     _, _, redirect_uri, frontend_url = get_instagram_config()
 
@@ -533,9 +549,15 @@ async def instagram_callback(
     description="Lists all active and inactive social accounts without exposing tokens.",
 )
 def list_accounts(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[SocialAccountResponse]:
-    stmt = select(SocialAccount).order_by(SocialAccount.connected_at.desc())
+    stmt = filter_by_accessible_brands(
+        select(SocialAccount).order_by(SocialAccount.connected_at.desc()),
+        SocialAccount.strategy_id,
+        db,
+        current_user,
+    )
     records = db.execute(stmt).scalars().all()
     return [SocialAccountResponse.model_validate(r) for r in records]
 
@@ -545,7 +567,7 @@ def list_accounts(
     summary="Facebook OAuth & Pages Integration Status",
     description="Safely reports Facebook OAuth configuration status and required permissions without exposing secrets.",
 )
-def facebook_config_status():
+def facebook_config_status(current_user: User = Depends(get_current_user)):
     return get_facebook_oauth_config_status()
 
 
@@ -556,8 +578,17 @@ def facebook_config_status():
 )
 def facebook_authorize(
     request: Request,
+    strategy_id: Optional[uuid.UUID] = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if strategy_id is not None:
+        require_brand_admin(db, current_user, strategy_id)
+    elif not is_owner(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Brand Admins must specify strategy_id when initiating OAuth.",
+        )
     config_status = get_facebook_oauth_config_status()
     _, _, redirect_uri, frontend_url = get_facebook_oauth_config()
 
@@ -718,6 +749,7 @@ async def facebook_callback(
 )
 def get_facebook_oauth_pending_pages(
     session_id: str = Query(..., min_length=16, max_length=255),
+    current_user: User = Depends(get_current_user),
 ) -> FacebookOAuthPendingPagesResponse:
     session_data = get_pending_page_session(session_id)
     if not session_data:
@@ -743,8 +775,16 @@ def get_facebook_oauth_pending_pages(
 )
 async def select_facebook_oauth_page(
     payload: FacebookOAuthSelectRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SocialAccountResponse:
+    if payload.strategy_id is not None:
+        require_brand_admin(db, current_user, payload.strategy_id)
+    elif not is_owner(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Brand Admins must specify strategy_id when connecting a Facebook Page.",
+        )
     session_data = get_pending_page_session(payload.session_id)
     if not session_data:
         raise HTTPException(
@@ -858,6 +898,7 @@ async def select_facebook_oauth_page(
 )
 def cancel_facebook_oauth_session(
     session_id: str = Query(..., min_length=16, max_length=255),
+    current_user: User = Depends(get_current_user),
 ):
     delete_pending_page_session(session_id)
     return {"cleared": True}
@@ -896,7 +937,7 @@ def _linkedin_manual_mode_response(request: Request, frontend_url: str):
     summary="LinkedIn OAuth Configuration Status",
     description="Safely reports LinkedIn Manual Publishing Mode and OAuth configuration status without exposing secrets.",
 )
-def linkedin_config_status():
+def linkedin_config_status(current_user: User = Depends(get_current_user)):
     return get_linkedin_config_status()
 
 
@@ -907,8 +948,17 @@ def linkedin_config_status():
 )
 def linkedin_authorize(
     request: Request,
+    strategy_id: Optional[uuid.UUID] = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if strategy_id is not None:
+        require_brand_admin(db, current_user, strategy_id)
+    elif not is_owner(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Brand Admins must specify strategy_id when initiating OAuth.",
+        )
     config_status = get_linkedin_config_status()
     _, _, redirect_uri, frontend_url = get_linkedin_config()
 
@@ -1151,8 +1201,16 @@ async def linkedin_callback(
 )
 async def connect_account(
     payload: SocialAccountConnect,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SocialAccountResponse:
+    if payload.strategy_id is not None:
+        require_brand_admin(db, current_user, payload.strategy_id)
+    elif not is_owner(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the Owner can directly connect unassigned social accounts.",
+        )
     platform_key = payload.platform.strip().lower()
     now = datetime.now(timezone.utc)
     acc_type = (payload.account_type or "professional").strip().lower()
@@ -1225,6 +1283,14 @@ async def connect_account(
     encrypted_token = encrypt_token(payload.access_token)
 
     if existing:
+        require_resource_brand_access(db, current_user, existing.strategy_id, ("admin",))
+        if payload.strategy_id is not None and existing.strategy_id is not None and existing.strategy_id != payload.strategy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This social account is already connected to a different brand.",
+            )
+        if payload.strategy_id is not None and existing.strategy_id is None:
+            existing.strategy_id = payload.strategy_id
         existing.account_name = account_name
         existing.access_token = encrypted_token
         existing.token_expires_at = token_expires_at
@@ -1243,6 +1309,7 @@ async def connect_account(
         return SocialAccountResponse.model_validate(existing)
 
     account = SocialAccount(
+        strategy_id=payload.strategy_id,
         platform=platform_key,
         account_name=account_name,
         account_id=account_id,
@@ -1269,6 +1336,7 @@ async def connect_account(
 )
 def disconnect_account(
     account_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -1279,6 +1347,7 @@ def disconnect_account(
     account = db.get(SocialAccount, parsed_id)
     if not account:
         raise HTTPException(status_code=404, detail="Social account not found.")
+    require_resource_brand_access(db, current_user, account.strategy_id, ("admin",))
 
     account.access_token = ""
     account.refresh_token = None

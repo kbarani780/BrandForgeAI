@@ -25,8 +25,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
-from app.database.models import Automation, ScheduledPost, SocialAccount
+from app.database.models import Automation, AutomationExecution, ScheduledPost, SocialAccount
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.services.content_lifecycle import (
     ApprovalStatus,
     ContentStatus,
@@ -71,6 +73,7 @@ def setup_test_db():
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     yield db
     db.close()
     Base.metadata.drop_all(bind=engine)
@@ -698,3 +701,380 @@ class TestScheduledPublishingWorkflowE2E:
         result = await publishing_manager.publish_post(post, setup_test_db)
         assert result.success is True
         assert result.platform_post_id == "mock_test_123"
+
+
+class TestAutomationCatchupProtection:
+    """Deterministic regression tests for Phase 3B automation catch-up grace window."""
+
+    def _make_automation(
+        self,
+        db,
+        *,
+        name: str = "Catchup Test Auto",
+        status: str = "active",
+        frequency: str = "daily",
+        preferred_days=None,
+        preferred_time: str = "09:00",
+        tz: str = "UTC",
+        next_execution_at: datetime,
+    ) -> Automation:
+        auto = Automation(
+            brand_name="TestBrand",
+            name=name,
+            platform="linkedin",
+            platforms=["linkedin"],
+            status=status,
+            frequency=frequency,
+            preferred_days=preferred_days or [],
+            preferred_time=preferred_time,
+            timezone=tz,
+            target_audience="Developers",
+            next_execution_at=next_execution_at,
+        )
+        db.add(auto)
+        db.commit()
+        db.refresh(auto)
+        return auto
+
+    def test_config_default_and_validation(self, monkeypatch):
+        from app.services.scheduler import (
+            DEFAULT_AUTOMATION_CATCHUP_GRACE_MINUTES,
+            get_automation_catchup_grace_minutes,
+            validate_scheduler_config,
+        )
+
+        monkeypatch.delenv("AUTOMATION_CATCHUP_GRACE_MINUTES", raising=False)
+        assert get_automation_catchup_grace_minutes() == DEFAULT_AUTOMATION_CATCHUP_GRACE_MINUTES == 15
+
+        monkeypatch.setenv("AUTOMATION_CATCHUP_GRACE_MINUTES", "30")
+        assert validate_scheduler_config() == 30
+
+        for bad in ("0", "-5", "abc"):
+            monkeypatch.setenv("AUTOMATION_CATCHUP_GRACE_MINUTES", bad)
+            with pytest.raises(ValueError):
+                get_automation_catchup_grace_minutes()
+
+    def test_due_now_executes_normally(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        now = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(setup_test_db, next_execution_at=now)
+
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda aid, db, execution_type="scheduled": called.append(aid))
+
+        count = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        assert count == 1
+        assert called == [auto.id]
+
+    def test_five_minutes_late_executes_within_grace(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        now = datetime(2026, 12, 17, 9, 5, 0, tzinfo=timezone.utc)
+        scheduled = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(setup_test_db, next_execution_at=scheduled)
+
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda aid, db, execution_type="scheduled": called.append(aid))
+
+        count = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        assert count == 1
+        assert called == [auto.id]
+
+    def test_exact_grace_boundary_executes(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        scheduled = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
+        now = scheduled + timedelta(minutes=15)
+        auto = self._make_automation(setup_test_db, next_execution_at=scheduled)
+
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda aid, db, execution_type="scheduled": called.append(aid))
+
+        count = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        assert count == 1
+        assert called == [auto.id]
+
+    def test_sixteen_minutes_late_is_skipped_with_no_side_effects(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+        from app.database.models import MediaAsset
+
+        scheduled = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
+        now = scheduled + timedelta(minutes=16)
+        auto = self._make_automation(
+            setup_test_db,
+            frequency="daily",
+            preferred_time="09:00",
+            tz="UTC",
+            next_execution_at=scheduled,
+        )
+
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: called.append(True))
+        monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=AssertionError("No network allowed")))
+
+        posts_before = setup_test_db.query(ScheduledPost).count()
+        media_before = setup_test_db.query(MediaAsset).count()
+
+        count = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        assert count == 0
+        assert called == []
+        assert setup_test_db.query(ScheduledPost).count() == posts_before
+        assert setup_test_db.query(MediaAsset).count() == media_before
+
+        setup_test_db.refresh(auto)
+        assert auto.status == "active"
+        assert auto.next_execution_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 18, 9, 0, 0, tzinfo=timezone.utc)
+
+        exec_row = (
+            setup_test_db.query(AutomationExecution)
+            .filter(AutomationExecution.automation_id == auto.id)
+            .one()
+        )
+        assert exec_row.status == "skipped"
+        assert exec_row.items_generated == 0
+        assert exec_row.items_published == 0
+
+    def test_daily_preserves_local_time_and_timezone(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        # 15:05 Asia/Kolkata = 09:35 UTC
+        scheduled = datetime(2026, 12, 17, 9, 35, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 17, 10, 5, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(
+            setup_test_db,
+            frequency="daily",
+            preferred_time="15:05",
+            tz="Asia/Kolkata",
+            next_execution_at=scheduled,
+        )
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        setup_test_db.refresh(auto)
+        assert auto.next_execution_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 18, 9, 35, 0, tzinfo=timezone.utc)
+
+    def test_weekly_preserves_weekday_and_time(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        # 2026-12-14 is Monday; preferred_days=["monday"], 08:30 UTC
+        scheduled = datetime(2026, 12, 14, 8, 30, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)  # Thursday (missed Monday)
+        auto = self._make_automation(
+            setup_test_db,
+            frequency="weekly",
+            preferred_days=["monday"],
+            preferred_time="08:30",
+            tz="UTC",
+            next_execution_at=scheduled,
+        )
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        setup_test_db.refresh(auto)
+        # Next Monday is 2026-12-21 at 08:30 UTC
+        assert auto.next_execution_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 21, 8, 30, 0, tzinfo=timezone.utc)
+
+    def test_dst_transition_preserves_local_wall_clock(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        # America/New_York spring forward: 2026-03-08 02:00 -> 03:00 (EST -5 -> EDT -4)
+        # Missed 2026-03-07 09:00 EST (14:00 UTC); now is 2026-03-08 08:00 UTC (04:00 EDT)
+        scheduled = datetime(2026, 3, 7, 14, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 3, 8, 8, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(
+            setup_test_db,
+            frequency="daily",
+            preferred_time="09:00",
+            tz="America/New_York",
+            next_execution_at=scheduled,
+        )
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        setup_test_db.refresh(auto)
+        # 2026-03-08 09:00 EDT = 13:00 UTC
+        assert auto.next_execution_at.replace(tzinfo=timezone.utc) == datetime(2026, 3, 8, 13, 0, 0, tzinfo=timezone.utc)
+
+    def test_multiple_missed_occurrences_fast_forward_once(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        # Missed 5 days ago
+        scheduled = datetime(2026, 12, 12, 9, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(
+            setup_test_db,
+            frequency="daily",
+            preferred_time="09:00",
+            tz="UTC",
+            next_execution_at=scheduled,
+        )
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+        # Second sweep at same time should do nothing (no repeated skip or loop)
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+
+        setup_test_db.refresh(auto)
+        assert auto.next_execution_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 18, 9, 0, 0, tzinfo=timezone.utc)
+        assert setup_test_db.query(AutomationExecution).filter(AutomationExecution.automation_id == auto.id).count() == 1
+
+    def test_paused_automation_not_processed(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(
+            setup_test_db,
+            status="paused",
+            next_execution_at=now - timedelta(hours=2),
+        )
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: called.append(True))
+
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+        assert called == []
+        setup_test_db.refresh(auto)
+        assert auto.status == "paused"
+        assert setup_test_db.query(AutomationExecution).filter(AutomationExecution.automation_id == auto.id).count() == 0
+
+    def test_concurrent_lock_prevents_duplicate_skip_or_execution(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        scheduled = datetime(2026, 12, 17, 8, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(setup_test_db, next_execution_at=scheduled)
+
+        # Simulate concurrent worker already advancing next_execution_at before our update commits
+        orig_execute = setup_test_db.execute
+        call_count = {"n": 0}
+
+        def racing_execute(stmt, *args, **kwargs):
+            res = orig_execute(stmt, *args, **kwargs)
+            # After SELECT returns auto, simulate another worker advancing next_execution_at
+            if call_count["n"] == 0:
+                call_count["n"] += 1
+                orig_execute(
+                    Automation.__table__.update()
+                    .where(Automation.id == auto.id)
+                    .values(next_execution_at=datetime(2026, 12, 18, 8, 0, 0, tzinfo=timezone.utc))
+                )
+                setup_test_db.commit()
+            return res
+
+        monkeypatch.setattr(setup_test_db, "execute", racing_execute)
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+        assert setup_test_db.query(AutomationExecution).filter(AutomationExecution.automation_id == auto.id).count() == 0
+
+    @pytest.mark.asyncio
+    async def test_scheduled_post_publishing_continues_when_stale_automation_skipped(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+        from app.services.publisher.base import PublishResult
+        from app.services.publisher.manager import publishing_manager
+
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        stale_auto = self._make_automation(
+            setup_test_db,
+            next_execution_at=now - timedelta(hours=3),
+        )
+
+        # Add an active Facebook account and a due approved scheduled post
+        acc = SocialAccount(
+            platform="facebook",
+            account_name="Test Page",
+            account_id="12345",
+            access_token="encrypted_dummy_token",
+            is_active=True,
+            publishing_supported=True,
+            account_type="page",
+        )
+        setup_test_db.add(acc)
+        setup_test_db.flush()
+
+        post = ScheduledPost(
+            brand_name="TestBrand",
+            platform="facebook",
+            content="Approved scheduled post",
+            scheduled_time=now - timedelta(minutes=2),
+            status="scheduled",
+            approval_status="approved",
+            publish_mode="auto",
+            social_account_id=acc.id,
+        )
+        setup_test_db.add(post)
+        setup_test_db.commit()
+
+        mock_publish = AsyncMock(return_value=PublishResult(success=True, platform_post_id="fb_999"))
+        monkeypatch.setattr(publishing_manager, "publish_post", mock_publish)
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: None)
+
+        published = await process_due_scheduled_posts(setup_test_db)
+        skipped_execs = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+
+        assert published == 1
+        assert skipped_execs == 0
+        mock_publish.assert_awaited_once()
+        setup_test_db.refresh(stale_auto)
+        assert stale_auto.next_execution_at.replace(tzinfo=timezone.utc) > now
+
+    def test_exception_handling_and_rollback(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        auto = self._make_automation(setup_test_db, next_execution_at=now - timedelta(hours=2))
+
+        monkeypatch.setattr(sched_mod, "calculate_next_execution", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+        rollback_called = []
+        orig_rollback = setup_test_db.rollback
+        monkeypatch.setattr(setup_test_db, "rollback", lambda: (rollback_called.append(True), orig_rollback()))
+
+        count = process_due_automations(setup_test_db, now_utc=now, grace_minutes=15)
+        assert count == 0
+        assert len(rollback_called) == 1
+        setup_test_db.refresh(auto)
+        assert auto.status == "active"
+
+    def test_grace_minutes_argument_validation(self, setup_test_db):
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        for invalid in (0, -1, True, "15"):
+            with pytest.raises(ValueError):
+                process_due_automations(setup_test_db, now_utc=now, grace_minutes=invalid)
+
+    def test_stale_automation_past_end_date_clears_next_execution(self, setup_test_db, monkeypatch):
+        from app.services import scheduler as sched_mod
+
+        scheduled = datetime(2026, 12, 17, 8, 0, 0, tzinfo=timezone.utc)
+        end_dt = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        auto = Automation(
+            brand_name="TestBrand",
+            name="Ended Auto",
+            platform="linkedin",
+            platforms=["linkedin"],
+            status="active",
+            frequency="daily",
+            preferred_days=[],
+            preferred_time="08:00",
+            timezone="UTC",
+            target_audience="Developers",
+            end_date=end_dt,
+            next_execution_at=scheduled,
+        )
+        setup_test_db.add(auto)
+        setup_test_db.commit()
+        setup_test_db.refresh(auto)
+
+        called = []
+        monkeypatch.setattr(sched_mod, "execute_automation", lambda *a, **kw: called.append(True))
+
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+        assert process_due_automations(setup_test_db, now_utc=now, grace_minutes=15) == 0
+        assert called == []
+
+        setup_test_db.refresh(auto)
+        assert auto.status == "active"
+        assert auto.next_execution_at is None
+        exec_rows = setup_test_db.query(AutomationExecution).filter(AutomationExecution.automation_id == auto.id).all()
+        assert len(exec_rows) == 1
+        assert exec_rows[0].status == "skipped"

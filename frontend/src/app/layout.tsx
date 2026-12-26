@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Script from "next/script";
 import { AppShell } from "@/components/AppShell";
+import { AuthProvider } from "@/components/AuthContext";
 import { ThemeProvider } from "@/components/ThemeContext";
 import "./globals.css";
 
@@ -39,7 +40,9 @@ export default function RootLayout({
       </head>
       <body className="bg-[#f8fafc] text-slate-900 dark:bg-[#080c14] dark:text-slate-100 min-h-screen antialiased selection:bg-brand-500/30 selection:text-brand-700 dark:selection:text-brand-200">
         <ThemeProvider>
-          <AppShell>{children}</AppShell>
+          <AuthProvider>
+            <AppShell>{children}</AppShell>
+          </AuthProvider>
         </ThemeProvider>
       </body>
     </html>

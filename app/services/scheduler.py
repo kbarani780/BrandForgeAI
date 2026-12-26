@@ -20,8 +20,8 @@ from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.database.models import Automation, ScheduledPost, SocialAccount
-from app.services.automation_runner import execute_automation
+from app.database.models import Automation, AutomationExecution, ScheduledPost, SocialAccount
+from app.services.automation_runner import calculate_next_execution, execute_automation
 from app.services.content_lifecycle import ContentStatus
 from app.services.linkedin_oauth import is_linkedin_manual_mode
 from app.services.publisher.account_selector import resolve_publishing_account
@@ -30,6 +30,39 @@ from app.services.publisher.manager import publishing_manager
 logger = logging.getLogger(__name__)
 
 DEFAULT_USER_TIMEZONE = "Asia/Kolkata"
+DEFAULT_AUTOMATION_CATCHUP_GRACE_MINUTES = 15
+
+
+def get_automation_catchup_grace_minutes() -> int:
+    """
+    Returns the configured catch-up grace window (in minutes) for scheduled automations.
+    Automations overdue by more than this window (e.g. after backend downtime/restart)
+    are skipped and fast-forwarded to their next valid schedule instead of executing late.
+    """
+    raw = os.getenv(
+        "AUTOMATION_CATCHUP_GRACE_MINUTES",
+        str(DEFAULT_AUTOMATION_CATCHUP_GRACE_MINUTES),
+    ).strip()
+    if not raw:
+        return DEFAULT_AUTOMATION_CATCHUP_GRACE_MINUTES
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"AUTOMATION_CATCHUP_GRACE_MINUTES must be a positive integer, got '{raw}'."
+        ) from exc
+    if value <= 0:
+        raise ValueError(
+            f"AUTOMATION_CATCHUP_GRACE_MINUTES must be a positive integer, got {value}."
+        )
+    return value
+
+
+def validate_scheduler_config() -> int:
+    """Validates scheduler configuration at application startup."""
+    grace = get_automation_catchup_grace_minutes()
+    logger.info("Scheduler automation catch-up grace window: %d minute(s).", grace)
+    return grace
 
 
 def to_utc(dt: datetime, from_tz_name: str = DEFAULT_USER_TIMEZONE) -> datetime:
@@ -168,12 +201,38 @@ def is_scheduler_enabled() -> bool:
     return val not in ("false", "0", "no", "off", "disable", "disabled")
 
 
-def process_due_automations(db: Session) -> int:
+def process_due_automations(
+    db: Session,
+    now_utc: Optional[datetime] = None,
+    grace_minutes: Optional[int] = None,
+) -> int:
     """
-    Finds and executes active automations that have reached their next_execution_at time.
-    Uses atomic SQL conditional update to lock execution against concurrent workers.
+    Finds and processes active automations that have reached their next_execution_at time.
+
+    Catch-up protection:
+    - On-time or within grace window (lateness <= AUTOMATION_CATCHUP_GRACE_MINUTES):
+      acquires an atomic 5-minute lock and executes normally.
+    - Stale (lateness > AUTOMATION_CATCHUP_GRACE_MINUTES, e.g. missed during downtime):
+      skips execution (no post, media, AI, or publish calls), atomically advances
+      next_execution_at to the next valid future occurrence, and records a 'skipped'
+      AutomationExecution entry.
     """
-    now = datetime.now(timezone.utc)
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    if grace_minutes is not None:
+        if isinstance(grace_minutes, bool) or not isinstance(grace_minutes, int) or grace_minutes <= 0:
+            raise ValueError(
+                f"grace_minutes must be a positive integer, got {grace_minutes!r}."
+            )
+        grace = grace_minutes
+    else:
+        grace = get_automation_catchup_grace_minutes()
+    grace_cutoff = now - timedelta(minutes=grace)
+
     stmt = (
         select(Automation)
         .where(
@@ -187,22 +246,98 @@ def process_due_automations(db: Session) -> int:
 
     executed_count = 0
     for auto in due_automations:
-        # Atomic lock: immediately advance next_execution_at by 5 minutes to prevent race conditions
-        temp_lock_time = now + timedelta(minutes=5)
-        lock_stmt = (
-            update(Automation)
-            .where(
-                Automation.id == auto.id,
-                Automation.status == "active",
-                Automation.next_execution_at <= now,
-            )
-            .values(next_execution_at=temp_lock_time)
-        )
-        lock_res = db.execute(lock_stmt)
-        db.commit()
+        scheduled_at = auto.next_execution_at
+        if scheduled_at is None:
+            continue
+        if scheduled_at.tzinfo is None:
+            scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+        else:
+            scheduled_at = scheduled_at.astimezone(timezone.utc)
 
-        if lock_res.rowcount == 0:
-            # Another worker already locked and is executing this automation
+        if scheduled_at < grace_cutoff:
+            # Stale missed occurrence: fast-forward to next future slot without executing
+            lateness = now - scheduled_at
+            try:
+                next_run = calculate_next_execution(auto, from_utc=now)
+                if next_run is not None and next_run <= now:
+                    next_run = calculate_next_execution(auto, from_utc=now + timedelta(minutes=1))
+
+                skip_stmt = (
+                    update(Automation)
+                    .where(
+                        Automation.id == auto.id,
+                        Automation.status == "active",
+                        Automation.next_execution_at == auto.next_execution_at,
+                    )
+                    .values(next_execution_at=next_run, updated_at=now)
+                    .execution_options(synchronize_session=False)
+                )
+                skip_res = db.execute(skip_stmt)
+                if skip_res.rowcount == 0:
+                    db.rollback()
+                    continue
+
+                lateness_minutes = int(lateness.total_seconds() // 60)
+                skip_msg = (
+                    f"Skipped stale automation occurrence scheduled for {scheduled_at.isoformat()} "
+                    f"(actual={now.isoformat()}, lateness={lateness_minutes}m > grace={grace}m). "
+                    f"Advanced next_execution_at to {next_run.isoformat() if next_run else 'None'}."
+                )
+                skip_record = AutomationExecution(
+                    automation_id=auto.id,
+                    status="skipped",
+                    execution_type="scheduled",
+                    items_generated=0,
+                    items_published=0,
+                    logs=[skip_msg],
+                    details={
+                        "reason": "stale_catchup_skipped",
+                        "scheduled_for": scheduled_at.isoformat(),
+                        "actual_time": now.isoformat(),
+                        "lateness_seconds": int(lateness.total_seconds()),
+                        "grace_minutes": grace,
+                        "next_execution_at": next_run.isoformat() if next_run else None,
+                    },
+                    started_at=now,
+                    completed_at=now,
+                )
+                db.add(skip_record)
+                db.commit()
+                logger.warning(
+                    "Scheduler: skipped stale automation ID %s (scheduled=%s, actual=%s, lateness=%ds, next=%s)",
+                    auto.id,
+                    scheduled_at.isoformat(),
+                    now.isoformat(),
+                    int(lateness.total_seconds()),
+                    next_run.isoformat() if next_run else None,
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.exception("Scheduler failed to skip/advance stale automation %s: %s", auto.id, exc)
+            continue
+
+        # On-time or within grace window: atomic lock to prevent concurrent execution
+        temp_lock_time = now + timedelta(minutes=5)
+        try:
+            lock_stmt = (
+                update(Automation)
+                .where(
+                    Automation.id == auto.id,
+                    Automation.status == "active",
+                    Automation.next_execution_at == auto.next_execution_at,
+                )
+                .values(next_execution_at=temp_lock_time)
+                .execution_options(synchronize_session=False)
+            )
+            lock_res = db.execute(lock_stmt)
+            if lock_res.rowcount == 0:
+                # Another worker already locked and is executing this automation
+                db.rollback()
+                continue
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Scheduler failed to lock automation %s: %s", auto.id, exc)
             continue
 
         logger.info("Scheduler: executing due automation ID %s ('%s')", auto.id, auto.name)
@@ -210,6 +345,7 @@ def process_due_automations(db: Session) -> int:
             execute_automation(auto.id, db, execution_type="scheduled")
             executed_count += 1
         except Exception as exc:
+            db.rollback()
             logger.exception("Scheduler failed to execute automation %s: %s", auto.id, exc)
 
     return executed_count

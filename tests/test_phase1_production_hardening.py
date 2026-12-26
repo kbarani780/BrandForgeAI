@@ -122,6 +122,9 @@ class TestReadinessSecurityHeadersAndDocs:
         monkeypatch.setenv("ENABLE_BACKGROUND_SCHEDULER", "false")
 
         prod_app = create_app()
+        from app.services.auth import get_current_user
+        from tests.conftest import make_test_owner
+        prod_app.dependency_overrides[get_current_user] = make_test_owner
         with TestClient(prod_app) as client:
             for doc_path in ("/docs", "/redoc", "/openapi.json"):
                 assert client.get(doc_path).status_code == 404
@@ -148,6 +151,9 @@ class TestReadinessSecurityHeadersAndDocs:
 
         scheduler_service.stop()
         prod_app = create_app()
+        from app.services.auth import get_current_user
+        from tests.conftest import make_test_owner
+        prod_app.dependency_overrides[get_current_user] = make_test_owner
         with TestClient(prod_app) as client:
             assert client.get("/health").status_code == 200
             assert scheduler_service._running is False

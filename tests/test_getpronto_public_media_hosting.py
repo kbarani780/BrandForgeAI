@@ -21,6 +21,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.database.models import MediaAsset, ScheduledPost, SocialAccount
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.services.crypto import encrypt_token
 from app.services.image_generator import save_media_asset_bytes
 from app.services.media_storage import (
@@ -74,6 +76,7 @@ def fixture_client(test_db):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     yield TestClient(app)
     app.dependency_overrides.clear()
 

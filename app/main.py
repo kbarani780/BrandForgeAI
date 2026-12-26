@@ -18,12 +18,15 @@ from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.api.v1.approvals import router as approvals_router
+from app.api.v1.auth import router as auth_router
 from app.api.v1.brand import router as brand_router
 from app.api.v1.automations import router as automations_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.content import router as content_router
 from app.api.v1.integrations import router as integrations_router
 from app.api.v1.media import router as media_router
+from app.api.v1.users import router as users_router
 from app.database.database import check_database_readiness, get_db, validate_database_config
 from app.services.crypto import is_production
 from app.services.log_security import install_secret_redaction_logging
@@ -191,16 +194,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI):
     """Ensure SQLite tables exist, validate security configurations, and initialize background scheduler."""
     from app.database import Base, engine, get_database_url
+    from app.services.auth import validate_jwt_config
     from app.services.crypto import validate_token_encryption_config
     from app.services.instagram_oauth import get_instagram_config_status
-    from app.services.scheduler import scheduler_service
+    from app.services.scheduler import scheduler_service, validate_scheduler_config
+    from app.services.whatsapp_provider import validate_whatsapp_config
 
     # Fail fast on startup in production if security prerequisites are not satisfied
     install_secret_redaction_logging()
     validate_token_encryption_config()
+    validate_jwt_config()
     validate_cors_config()
     validate_database_config()
     validate_oauth_callback_urls()
+    validate_scheduler_config()
+    validate_whatsapp_config()
 
     ig_status = get_instagram_config_status()
     if ig_status["configured"]:
@@ -278,6 +286,8 @@ def _get_ai_client():
 def _register_routes(app_instance: FastAPI) -> None:
     """Registers root and utility endpoints on the given FastAPI application instance."""
 
+    from app.services.auth import get_current_user as get_current_user_dep
+
     @app_instance.get("/", summary="Application root")
     def root():
         """Return the application name, status, and version."""
@@ -305,7 +315,7 @@ def _register_routes(app_instance: FastAPI) -> None:
         return {"status": "ready", "database": "connected"}
 
     @app_instance.get("/api/v1/status", summary="Application status")
-    def api_status():
+    def api_status(current_user=Depends(get_current_user_dep)):
         """
         Return the app version and provider configuration status.
         Never returns the actual API key or secret values.
@@ -329,7 +339,7 @@ def _register_routes(app_instance: FastAPI) -> None:
         }
 
     @app_instance.post("/api/v1/ai-test", response_model=AIResponse, summary="Test AI integration")
-    def ai_test(request: AIRequest):
+    def ai_test(request: AIRequest, current_user=Depends(get_current_user_dep)):
         """
         Send a message to the AI provider and return the model's response.
         Validates input, handles missing config, and never exposes keys.
@@ -401,18 +411,21 @@ def create_app(cors_origins: Optional[List[str]] = None) -> FastAPI:
         allow_origins=resolved_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "Accept"],
+        allow_headers=["Content-Type", "Authorization", "Accept", "X-CSRF-Token"],
         expose_headers=["Content-Disposition"],
     )
     app_instance.add_middleware(SecurityHeadersMiddleware)
 
     # Mount API routers
+    app_instance.include_router(auth_router, prefix="/api/v1/auth", tags=["Authentication"])
+    app_instance.include_router(users_router, prefix="/api/v1/users", tags=["Users & Roles"])
     app_instance.include_router(brand_router, prefix="/api/v1/brand", tags=["Brand Strategy"])
     app_instance.include_router(automations_router, prefix="/api/v1", tags=["Automations"])
     app_instance.include_router(content_router, prefix="/api/v1", tags=["Content & Calendar"])
     app_instance.include_router(integrations_router, prefix="/api/v1", tags=["Integrations"])
     app_instance.include_router(media_router, prefix="/api/v1", tags=["Media & Content Library"])
     app_instance.include_router(chat_router, prefix="/api/v1", tags=["Chat Workspace"])
+    app_instance.include_router(approvals_router, prefix="/api/v1", tags=["WhatsApp Approvals"])
 
     # Register root routes
     _register_routes(app_instance)

@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -62,6 +63,12 @@ class BrandStrategy(Base):
         nullable=True,
         doc="Complete synthesized BrandStrategyReport payload stored as JSON.",
     )
+    owner_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     critic_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     critic_approved: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
@@ -70,12 +77,14 @@ class BrandStrategy(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
     automations: Mapped[List["Automation"]] = relationship(
         "Automation",
@@ -150,12 +159,14 @@ class Automation(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
     strategy: Mapped[Optional["BrandStrategy"]] = relationship(
         "BrandStrategy",
@@ -292,12 +303,14 @@ class ScheduledPost(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
     automation: Mapped[Optional["Automation"]] = relationship("Automation", back_populates="posts")
     strategy: Mapped[Optional["BrandStrategy"]] = relationship("BrandStrategy")
@@ -318,6 +331,12 @@ class SocialAccount(Base):
         Uuid,
         primary_key=True,
         default=uuid.uuid4,
+        index=True,
+    )
+    strategy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     platform: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
@@ -348,6 +367,7 @@ class SocialAccount(Base):
         nullable=False,
     )
 
+
     def __repr__(self) -> str:
         return f"<SocialAccount id={self.id} platform='{self.platform}' account_name='{self.account_name}'>"
 
@@ -374,6 +394,7 @@ class OAuthState(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
     def __repr__(self) -> str:
         return f"<OAuthState platform='{self.platform}' expires_at={self.expires_at}>"
@@ -432,6 +453,7 @@ class MediaAsset(Base):
         nullable=False,
     )
 
+
     def __repr__(self) -> str:
         return f"<MediaAsset id={self.id} filename='{self.filename}' provider='{self.provider}'>"
 
@@ -464,12 +486,14 @@ class ChatSession(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
     messages: Mapped[List["ChatMessage"]] = relationship(
         "ChatMessage",
@@ -512,7 +536,413 @@ class ChatMessage(Base):
         nullable=False,
     )
 
+
     session: Mapped["ChatSession"] = relationship("ChatSession", back_populates="messages")
 
     def __repr__(self) -> str:
         return f"<ChatMessage id={self.id} role='{self.role}' intent='{self.intent}'>"
+
+
+
+class BrandApprovalSettings(Base):
+    """Per-brand WhatsApp approval configuration (Primary Approver policy)."""
+
+    __tablename__ = "brand_approval_settings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    brand_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    approval_channel: Mapped[str] = mapped_column(String(50), default="whatsapp", nullable=False)
+    approval_policy: Mapped[str] = mapped_column(String(50), default="primary", nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class BrandApprover(Base):
+    """Brand-designated WhatsApp approver. At most one active primary approver per brand."""
+
+    __tablename__ = "brand_approvers"
+    __table_args__ = (
+        Index(
+            "ix_brand_approvers_one_active_primary_per_brand",
+            "brand_id",
+            unique=True,
+            sqlite_where=text("is_primary = 1 AND active = 1"),
+            postgresql_where=text("is_primary = true AND active = true"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    brand_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone_number_e164: Mapped[str] = mapped_column(String(32), nullable=False)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class WhatsAppApprovalRequest(Base):
+    """Expiring one-time WhatsApp approval request bound to a single post and primary approver."""
+
+    __tablename__ = "whatsapp_approval_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    brand_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("scheduled_posts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    primary_approver_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("brand_approvers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False, index=True)
+    # status: pending, approved, rejected, changes_requested, expired, cancelled
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, unique=True, index=True)
+    message_preview: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    delivery_status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class WhatsAppApprovalEvent(Base):
+    """Immutable audit log of WhatsApp approval lifecycle events."""
+
+    __tablename__ = "whatsapp_approval_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("whatsapp_approval_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    brand_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("scheduled_posts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    actor_approver_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("brand_approvers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    event_timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    safe_metadata: Mapped[Dict[str, Any]] = mapped_column(PortableJSON, default=dict, nullable=False)
+
+
+class User(Base):
+    """Application user account for authentication and multi-brand authorization."""
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    global_role: Mapped[str] = mapped_column(
+        String(32), default="member", server_default="member", nullable=False
+    )
+    # global_role: owner, member
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class UserSession(Base):
+    """Opaque rotating refresh-session record (stores SHA-256 hash only)."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    refresh_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    user_agent_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    ip_prefix: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class AuthToken(Base):
+    """Single-use expiring token for email verification, password reset, or invites (hash-only)."""
+
+    __tablename__ = "auth_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # purpose: email_verify, password_reset, invite
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+
+class AuthAuditLog(Base):
+    """Immutable audit log for authentication and authorization-sensitive events."""
+
+    __tablename__ = "auth_audit_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    brand_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    resource_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    resource_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    ip_prefix: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    metadata_json: Mapped[Dict[str, Any]] = mapped_column(PortableJSON, default=dict, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class BrandMembership(Base):
+    """Per-brand role assignment (admin, brand_manager, viewer) for a User."""
+
+    __tablename__ = "brand_memberships"
+    __table_args__ = (
+        UniqueConstraint("user_id", "brand_id", name="uq_brand_memberships_user_brand"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    brand_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("brand_strategies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # role: admin, brand_manager, viewer
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class WhatsAppWebhookEvent(Base):
+    """Persistent deduplication and audit record for incoming Meta WhatsApp webhook messages (wamid)."""
+
+    __tablename__ = "whatsapp_webhook_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True,
+    )
+    wamid: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="meta", server_default="meta", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="processing", server_default="processing", nullable=False)
+    # status: processing, processed, rejected, ignored
+    request_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("whatsapp_approval_requests.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    error_message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone.utc), nullable=True)
+
+

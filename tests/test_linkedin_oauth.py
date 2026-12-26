@@ -37,6 +37,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.database.models import OAuthState, ScheduledPost, SocialAccount
 from app.main import app
+from app.services.auth import get_current_user
+from tests.conftest import make_test_owner
 from app.services.crypto import decrypt_token, encrypt_token
 from app.services.linkedin_oauth import (
     DEFAULT_LINKEDIN_API_VERSION,
@@ -84,6 +86,7 @@ def client(test_db, monkeypatch):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = make_test_owner
     with TestClient(app) as tc:
         yield tc
     app.dependency_overrides.clear()

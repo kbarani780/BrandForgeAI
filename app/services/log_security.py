@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 _SENSITIVE_KV_PATTERN = re.compile(
-    r"(?i)\b(access_token|client_secret|refresh_token|input_token|fb_exchange_token|openai_api_key|cloudflare_api_token|cloudflare_account_id|x-auth-key|api_key|code|state|browser_nonce|session_id)=([^&\s\"']+)"
+    r"(?i)\b(access_token|client_secret|refresh_token|input_token|fb_exchange_token|openai_api_key|cloudflare_api_token|cloudflare_account_id|whatsapp_access_token|whatsapp_app_secret|whatsapp_meta_app_secret|whatsapp_webhook_verify_token|x-auth-key|api_key|code|state|browser_nonce|session_id)=([^&\s\"']+)"
 )
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.\|=]+")
 _COOKIE_PATTERN = re.compile(r"(?i)\b(brandforge_oauth_binding)=([^;\s\"']+)")

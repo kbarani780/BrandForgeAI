@@ -35,6 +35,7 @@ Reference template: [.env.render.example](../.env.render.example). Never commit 
 |---|---|---|---|---|
 | `ENABLE_BACKGROUND_SCHEDULER` | `false` | `true` | Yes | Keeps scheduling disabled in web replicas (`brandforge-api`) and enabled only in `brandforge-worker`. |
 | `SCHEDULER_INTERVAL_SECONDS` | — | `30` | Optional | Sweep interval in seconds (`>= 5`, default `30`). |
+| `AUTOMATION_CATCHUP_GRACE_MINUTES` | — | `15` | Optional | Positive integer (default `15`). Active automations overdue by more than this window after downtime/restart are skipped and fast-forwarded to their next future schedule instead of executing late. Does not affect scheduled-post publishing. |
 
 ---
 
